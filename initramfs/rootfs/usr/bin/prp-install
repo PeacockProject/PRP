@@ -69,7 +69,7 @@ run() { if sim; then log "(dry-run) $*"; else "$@"; fi; }
 # genmirror; feather pulls each dependency closure + GPG-verifies.
 #
 #   base_pkg_set    -> target /             peacock-base + device-<codename>
-#   flavor_base_pkg -> target /flavors/<f>  flavor-<flavor>-base (prebuilt distro rootfs)
+#   flavor rootfs   -> target /flavors/<f>  signed install.toml blueprint (rootfs tarball)
 #
 # NO init package goes into the base: peacock-init IS PID 1 and enters the flavor
 # directly, so the base runs no service manager (it mounts devtmpfs itself, so it
@@ -81,7 +81,6 @@ base_pkg_set() {
 	[ -n "${DEVICE_CODENAME:-}" ] && set -- "$@" "device-${DEVICE_CODENAME}"
 	echo "$@"
 }
-flavor_base_pkg() { echo "flavor-$(slug "$FLAVOR")-base"; }
 
 # Resolve a --disk selection (as listed by prp-targets) to a block device. The
 # selection's FIRST token is the value (rest is human display); it may be a
@@ -182,9 +181,8 @@ progress 8
 #         wiped target) ----------------------------------------------------------
 step 2 "Resolving packages"
 BASE_PKGS="$(base_pkg_set)"
-FLAVOR_PKG="$(flavor_base_pkg)"
 log "base set (/): $BASE_PKGS"
-log "flavor (/flavors/$(slug "$FLAVOR")): $FLAVOR_PKG"
+log "flavor (/flavors/$(slug "$FLAVOR")): signed install.toml blueprint"
 if sim; then
 	progress 16
 else
@@ -300,15 +298,15 @@ if sim; then
 	log "base -> /"
 	for p in $BASE_PKGS; do log "installing $p"; done
 	log "flavor -> /flavors/$FLAVOR_SLUG"
-	log "installing $FLAVOR_PKG"
+	log "laying down flavor via install.toml"
 	log "flavor glue: install peacock-flavor-ready signal (init-aware)"
 	log "assembling base: active-flavor=$FLAVOR_SLUG, /sbin/init, /apps /compat /data"
 	progress 70
 else
-	# The installed system owns its feather db (index cache + receipts) under
-	# /var/lib/feather. Both installs share it; only --root differs (base at /,
-	# flavor under /flavors/<flavor>). Re-sync here (post-mount) so the index is
-	# present in the target db.
+	# The installed base owns its feather db (index cache + receipts) under
+	# /var/lib/feather. Only the base is installed with ftr; the flavor comes
+	# from its signed install blueprint. Re-sync here (post-mount) so the index
+	# is present in the target db.
 	export FTR_DB_ROOT="$TARGET_MNT/var/lib/feather"
 	mkdir -p "$FTR_DB_ROOT"
 	ftr sync || fail "ftr sync into target db failed."
