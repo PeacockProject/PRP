@@ -100,14 +100,15 @@ resolve_target() {
 }
 
 # Bake the peacock guest-glue into a flavor root: a "flavor-ready" unit/service
-# that touches /peacock/.flavor-ready once the flavor finishes booting. The base
-# supervisor (peacock-init, PID 1) watches that file to tell "booted OK" from
-# "hung" (-> PRP recovery), so a flavor whose init we don't recognise here will
-# ALWAYS be declared hung after the 90s timeout. Init-aware: systemd flavors
-# (Arch/Debian/Fedora/openSUSE) get a oneshot unit; openrc (Artix/Alpine/Gentoo)
-# an init.d service; runit (Void) a supervised sv. Mirrors the builder's
-# rootfs.go peacock-flavor-ready so on-device installs + images match.
-# /peacock is bind-mounted into the flavor by peacock-init, so the path is live.
+# that touches /run/peacock/flavor-ready once the flavor finishes booting. The
+# base supervisor (peacock-init, PID 1) watches that file to tell "booted OK"
+# from "hung" (-> PRP recovery), so a flavor whose init we don't recognise here
+# will ALWAYS be declared hung after the 90s timeout. Init-aware: systemd
+# flavors (Arch/Debian/Fedora/openSUSE) get a oneshot unit; openrc
+# (Artix/Alpine/Gentoo) an init.d service; runit (Void) a supervised sv.
+# Mirrors the builder's rootfs.go peacock-flavor-ready so on-device installs +
+# images match. /run is bind-mounted into the flavor by peacock-init, so the
+# path is live.
 apply_flavor_glue() {
 	froot="$1"
 	# Check BOTH systemd paths — peacock-init's flavorInitProfile does, and a flavor that is
@@ -122,7 +123,7 @@ Description=Signal the Peacock base that this flavor finished booting
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/bin/sh -c ': > /peacock/.flavor-ready 2>/dev/null || true'
+ExecStart=/bin/sh -c 'mkdir -p /run/peacock && : > /run/peacock/flavor-ready 2>/dev/null || true'
 
 [Install]
 WantedBy=multi-user.target
@@ -136,7 +137,7 @@ EOF
 #!/sbin/openrc-run
 description="Signal the Peacock base that this flavor finished booting"
 depend() { after *; }
-start() { : > /peacock/.flavor-ready 2>/dev/null || true; }
+start() { mkdir -p /run/peacock; : > /run/peacock/flavor-ready 2>/dev/null || true; }
 EOF
 		chmod 755 "$froot/etc/init.d/peacock-flavor-ready"
 		ln -sf /etc/init.d/peacock-flavor-ready \
@@ -149,7 +150,8 @@ EOF
 		cat > "$froot/etc/sv/peacock-flavor-ready/run" <<'EOF'
 #!/bin/sh
 exec 2>&1
-: > /peacock/.flavor-ready 2>/dev/null || true
+mkdir -p /run/peacock
+: > /run/peacock/flavor-ready 2>/dev/null || true
 while :; do sleep 3600; done
 EOF
 		chmod 755 "$froot/etc/sv/peacock-flavor-ready/run"
@@ -300,7 +302,7 @@ if sim; then
 	log "flavor -> /flavors/$FLAVOR_SLUG"
 	log "installing $FLAVOR_PKG"
 	log "flavor glue: install peacock-flavor-ready signal (init-aware)"
-	log "assembling base: active-flavor=$FLAVOR_SLUG, /sbin/init, /peacock /apps /compat /data"
+	log "assembling base: active-flavor=$FLAVOR_SLUG, /sbin/init, /apps /compat /data"
 	progress 70
 else
 	# The installed system owns its feather db (index cache + receipts) under
@@ -335,12 +337,11 @@ else
 		fi
 	fi
 
-	# 4a. Peacock base at the target root. The /peacock /apps /compat layouts land
-	#     under it.
+	# 4a. Peacock base at the target root. System packages land at their final
+	#     paths; /apps and /compat overlays land under the target.
 	log "installing Peacock base into /"
 	# shellcheck disable=SC2086
 	ftr install --root "$TARGET_MNT" --arch "$ARCH" \
-		--peacock-prefix "$TARGET_MNT/peacock" \
 		--apps-prefix "$TARGET_MNT/apps" \
 		--compat-prefix "$TARGET_MNT/compat" \
 		$BASE_PKGS || fail "base package install failed (see log)."
@@ -370,10 +371,10 @@ else
 	#     trees + /sbin/init (peacock-init) + /bin/sh exist. Mirrors the builder's
 	#     assemblePeacockBase so on-device installs and image builds don't drift.
 	log "assembling Peacock base (active-flavor=$FLAVOR_SLUG)"
-	mkdir -p "$TARGET_MNT/peacock/etc" "$TARGET_MNT/apps" "$TARGET_MNT/compat" \
+	mkdir -p "$TARGET_MNT/etc/peacock" "$TARGET_MNT/apps" "$TARGET_MNT/compat" \
 		"$TARGET_MNT/data" "$TARGET_MNT/proc" "$TARGET_MNT/sys" "$TARGET_MNT/dev" \
 		"$TARGET_MNT/run" "$TARGET_MNT/bin" "$TARGET_MNT/sbin" "$TARGET_MNT/flavors"
-	printf '%s\n' "$FLAVOR_SLUG" > "$TARGET_MNT/peacock/etc/active-flavor"
+	printf '%s\n' "$FLAVOR_SLUG" > "$TARGET_MNT/etc/peacock/active-flavor"
 	# /etc/fstab: the initramfs mounts root by LABEL=ROOT; the running base
 	# mounts /boot (peacock_boot) + tmpfs. Mirrors the builder's WriteFstab.
 	mkdir -p "$TARGET_MNT/etc"
@@ -426,17 +427,17 @@ if sim; then
 else
 	# The ONLY thing PRP hands to the base is the connected Wi-Fi, so first boot has network for
 	# the OOBE's downloads. Everything else — account, hostname, desktop, DM, timezone — is asked
-	# FRESH by the first-boot OOBE. No answers are written here; the absence of an oobe_done marker
-	# (in /peacock/etc/oobe/answers.toml, created by the OOBE) is what triggers first-boot setup.
-	# The installed flavor is already recorded in /peacock/etc/active-flavor (above).
-	mkdir -p "$TARGET_MNT/peacock/etc/network"
-	[ -f /tmp/prp-wpa.conf ]     && cp /tmp/prp-wpa.conf "$TARGET_MNT/peacock/etc/network/wpa.conf" 2>/dev/null || true
-	[ -f /etc/prp/wifi-country ] && cp /etc/prp/wifi-country "$TARGET_MNT/peacock/etc/network/wifi-country" 2>/dev/null || true
-	[ -f "$TARGET_MNT/peacock/etc/network/wpa.conf" ] && log "saved Wi-Fi credentials to the base"
+	# FRESH by the first-boot OOBE. No answers are written here; the absence of the OOBE marker
+	# (in /var/lib/peacock/oobe/.done, created by the OOBE) is what triggers first-boot setup.
+	# The installed flavor is already recorded in /etc/peacock/active-flavor (above).
+	mkdir -p "$TARGET_MNT/etc/peacock/network"
+	[ -f /tmp/prp-wpa.conf ]     && cp /tmp/prp-wpa.conf "$TARGET_MNT/etc/peacock/network/wpa.conf" 2>/dev/null || true
+	[ -f /etc/prp/wifi-country ] && cp /etc/prp/wifi-country "$TARGET_MNT/etc/peacock/network/wifi-country" 2>/dev/null || true
+	[ -f "$TARGET_MNT/etc/peacock/network/wpa.conf" ] && log "saved Wi-Fi credentials to the base"
 
 	# Hand the genmirror blueprints base to the base so the first-boot OOBE knows where to fetch
 	# <base>/<flavor>/configure.toml (it appends the active flavor). No rebuild needed to retarget.
-	[ -f /etc/peacock/blueprints-base ] && cp /etc/peacock/blueprints-base "$TARGET_MNT/peacock/etc/blueprints-base" 2>/dev/null || true
+	[ -f /etc/peacock/blueprints-base ] && cp /etc/peacock/blueprints-base "$TARGET_MNT/etc/peacock/blueprints-base" 2>/dev/null || true
 
 	sync
 	# boot + root unmount and the loop detaches via the EXIT trap (cleanup).

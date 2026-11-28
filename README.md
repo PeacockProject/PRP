@@ -16,7 +16,7 @@ recovery ports for the flash-set path.
   console, adb, USB/RNDIS networking, SSH/SCP, partition and filesystem tools,
   `ramoops` inspection, and rescue shells. `peacock-init` also falls back into
   this recovery environment when the active flavor crashes or misses
-  `/peacock/.flavor-ready`.
+  `/run/peacock/flavor-ready`.
 - **Install.** The GUI install wizard drives `prp-install`, which writes a
   nested GPT inside the selected container partition, installs the Peacock
   base and the device package at `/`, lays the selected distro flavor down
@@ -46,7 +46,7 @@ The six steps are:
    - `peacock-oobe --apply --kind install` fetches the signed
      `blueprints/<channel>/<flavor>/install.toml` and extracts the flavor base
      under `/flavors/<flavor>`.
-   - Write `/peacock/etc/active-flavor`, the base-owned trees, `/sbin/init` →
+   - Write `/etc/peacock/active-flavor`, the base-owned trees, `/sbin/init` →
      `peacock-init`, `/etc/fstab`, busybox links, and run `depmod`.
 5. **Install the bootloader.**
    - `prp-boot-target` resolves `boot` / `boot_<slot>` and `prp-install`

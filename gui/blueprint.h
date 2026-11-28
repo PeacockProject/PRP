@@ -80,7 +80,7 @@ void bp_free(bp_blueprint *bp);
  * at least bp->n_stages pointers); returns the count placed. */
 size_t bp_phase_order(const bp_blueprint *bp, bp_phase phase, const bp_stage **out);
 
-/* ---- answers store (/peacock/etc/oobe/answers.toml) ---- */
+/* ---- answers store (/var/lib/peacock/oobe/answers.toml) ---- */
 typedef struct {
 	char *flavor;
 	int install_done;
