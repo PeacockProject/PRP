@@ -20,6 +20,40 @@ KERNEL_PATH="$(resolve_kernel_image)"
 RAMDISK_PATH="$(resolve_ramdisk_image "$OUT_DIR")"
 OUT_IMG="$OUT_DIR/prp-${TARGET_NAME}-recovery.img"
 
+# Header v2 (ginkgo and other modern ABL devices) wants Image.gz + a separate
+# DTB payload. The port's packaged `zImage` is Image.gz||dtb; split it when we
+# can so we match stock packing. Fall back to the concatenated form otherwise.
+DTB_PATH="${DTB_IMAGE:-}"
+if [[ "$HEADER_VERSION" -ge 2 ]]; then
+  if [[ -z "$DTB_PATH" || ! -f "$DTB_PATH" ]]; then
+    # Prefer the live build tree next to a resolved zImage.
+    _kdir="$(dirname "$KERNEL_PATH")"
+    if [[ -f "$_kdir/arch/arm64/boot/Image.gz" && -f "$_kdir/arch/arm64/boot/dts/qcom/sm6125-xiaomi-ginkgo.dtb" ]]; then
+      KERNEL_PATH="$_kdir/arch/arm64/boot/Image.gz"
+      DTB_PATH="$_kdir/arch/arm64/boot/dts/qcom/sm6125-xiaomi-ginkgo.dtb"
+    elif [[ -f "$KERNEL_PATH" ]]; then
+      # Split a concatenated zImage (Image.gz + FDT) on the fly.
+      _split_dir="$OUT_DIR/bootimg-split"
+      mkdir -p "$_split_dir"
+      python3 - "$KERNEL_PATH" "$_split_dir" <<'PY'
+import sys
+from pathlib import Path
+z = Path(sys.argv[1]).read_bytes()
+magic = b"\xd0\x0d\xfe\xed"
+idx = z.rfind(magic)
+if idx < 0:
+    raise SystemExit(f"no FDT magic in {sys.argv[1]}; cannot split for header v2")
+out = Path(sys.argv[2])
+(out / "Image.gz").write_bytes(z[:idx])
+(out / "dtb").write_bytes(z[idx:])
+print(f"bootimg: split zImage -> Image.gz ({idx} B) + dtb ({len(z)-idx} B)")
+PY
+      KERNEL_PATH="$_split_dir/Image.gz"
+      DTB_PATH="$_split_dir/dtb"
+    fi
+  fi
+fi
+
 args=(
   --header_version "$HEADER_VERSION"
   --kernel "$KERNEL_PATH"
@@ -35,8 +69,19 @@ args=(
   --output "$OUT_IMG"
 )
 
-if [[ -n "${DTB_IMAGE:-}" && -f "$DTB_IMAGE" ]]; then
-  args+=(--dtb "$DTB_IMAGE")
+if [[ -n "${DTB_PATH:-}" && -f "$DTB_PATH" ]]; then
+  args+=(--dtb "$DTB_PATH")
+  if [[ -n "${DTB_OFFSET:-}" ]]; then
+    args+=(--dtb_offset "$DTB_OFFSET")
+  fi
+fi
+
+# Stock ginkgo images ship these; harmless on other targets when unset.
+if [[ -n "${OS_VERSION:-}" ]]; then
+  args+=(--os_version "$OS_VERSION")
+fi
+if [[ -n "${OS_PATCH_LEVEL:-}" ]]; then
+  args+=(--os_patch_level "$OS_PATCH_LEVEL")
 fi
 
 mkbootimg "${args[@]}"
@@ -46,6 +91,9 @@ mkbootimg "${args[@]}"
 # - Keep second_addr = base + second_offset even when second_size==0.
 # - Zero out boot ID words.
 # Some boot paths are picky about these legacy fields.
+# Do NOT run this on header v1+ — field layout differs and we would corrupt
+# the image (ginkgo ABL wants a clean v2 header matching stock).
+if [[ "$HEADER_VERSION" -eq 0 ]]; then
 python3 - "$OUT_IMG" "$BASE" "$SECOND_OFFSET" <<'PY'
 import struct
 import sys
@@ -68,6 +116,7 @@ with open(path, "r+b") as f:
     f.seek(0)
     f.write(hdr)
 PY
+fi
 
 # Samsung aboot expects this footer on many legacy boot/recovery images.
 if [[ "${APPEND_SEANDROIDENFORCE:-1}" == "1" ]]; then

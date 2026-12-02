@@ -165,18 +165,25 @@ if [[ -n "$KMOD_FEATHER" ]]; then
 else
   echo "assemble: WARN no linux-${TARGET_NAME}-prp feather (no kernel modules)" >&2
 fi
-FW_FEATHER=$(ls -1 "$PKG_STORE/firmware-${TARGET_NAME}-"*"-$ARCH.feather" 2>/dev/null | head -1 || true)
-if [[ -n "$FW_FEATHER" ]]; then
-  tar -xzf "$FW_FEATHER" -C "$STAGE" --strip-components=1 'files/lib/firmware' 2>/dev/null \
-    && echo "assemble: firmware <- $(basename "$FW_FEATHER")" \
-    || echo "assemble: WARN no lib/firmware in $(basename "$FW_FEATHER")" >&2
-fi
 # Some devices' firmware package deliberately ships NO blobs — they aren't
 # redistributable, so the package is an extractor that runs against the phone's
 # own partitions at install time. That works for an installed system but not for
 # building a recovery ramdisk on a host, so those profiles point at a
 # /lib/firmware-shaped tarball instead and name the few paths PRP must carry.
 # The bulk stays on the device and is mounted at runtime (FW_RUNTIME_PART).
+#
+# When FIRMWARE_TARBALL_URL is set, it is the sole firmware source for the
+# ramdisk. Do NOT also unpack firmware-*-$ARCH.feather: a host-side feather may
+# still contain the full non-HLOS tree (modem/ADSP/…), which blows past the
+# recovery partition budget and is exactly what the tarball subset avoids.
+FW_FEATHER=$(ls -1 "$PKG_STORE/firmware-${TARGET_NAME}-"*"-$ARCH.feather" 2>/dev/null | head -1 || true)
+if [[ -z "${FIRMWARE_TARBALL_URL:-}" && -n "$FW_FEATHER" ]]; then
+  tar -xzf "$FW_FEATHER" -C "$STAGE" --strip-components=1 'files/lib/firmware' 2>/dev/null \
+    && echo "assemble: firmware <- $(basename "$FW_FEATHER")" \
+    || echo "assemble: WARN no lib/firmware in $(basename "$FW_FEATHER")" >&2
+elif [[ -n "${FIRMWARE_TARBALL_URL:-}" && -n "$FW_FEATHER" ]]; then
+  echo "assemble: skipping $(basename "$FW_FEATHER") (FIRMWARE_TARBALL_URL is the ramdisk source)"
+fi
 if [[ -n "${FIRMWARE_TARBALL_URL:-}" ]]; then
   FW_CACHE="${PEACOCK_FW_CACHE:-$HOME/.local/var/peacock/firmware-cache}"
   mkdir -p "$FW_CACHE"
