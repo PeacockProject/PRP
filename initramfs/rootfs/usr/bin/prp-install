@@ -353,7 +353,7 @@ else
 	mkdir -p "$FLAVOR_ROOT"
 	OOBE_BIN="$TARGET_MNT/sbin/peacock-oobe"
 	[ -x "$OOBE_BIN" ] || fail "peacock-oobe missing from the base install ($OOBE_BIN)"
-	BP_BASE="$(cat /etc/peacock/blueprints-base 2>/dev/null || echo https://genmirror.peacockos.org/blueprints/stable)/$FLAVOR_SLUG"
+	BP_BASE="$(cat /etc/peacock/blueprints-base 2>/dev/null || echo https://genmirror.peacockos.org/blueprints/edge)/$FLAVOR_SLUG"
 	# Stage the (large) base tarball on the target DISK, not PRP's RAM tmpfs, to avoid OOM.
 	mkdir -p "$TARGET_MNT/var/tmp"
 	BP_WORK="$TARGET_MNT/var/tmp" "$OOBE_BIN" --apply --kind install \

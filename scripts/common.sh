@@ -99,8 +99,8 @@ load_config() {
   # Config entries, not hardcoded — override per-device .env or via env. The
   # on-device feather.conf is templated from these at rootfs-assembly time.
   GENMIRROR_URL="${GENMIRROR_URL:-https://genmirror.peacockos.org}"
-  GENMIRROR_CHANNEL="${GENMIRROR_CHANNEL:-stable}"
-  GENMIRROR_REPO_NAME="${GENMIRROR_REPO_NAME:-peacock-stable}"
+  GENMIRROR_CHANNEL="${GENMIRROR_CHANNEL:-edge}"
+  GENMIRROR_REPO_NAME="${GENMIRROR_REPO_NAME:-peacock-edge}"
   # On-device path to the shipped genmirror trust anchor (public key).
   GENMIRROR_PUBKEY="${GENMIRROR_PUBKEY:-/etc/feather/genmirror.pub}"
 

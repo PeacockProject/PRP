@@ -17,7 +17,7 @@ typedef struct {
     // Blueprint source for the configure.toml + step scripts. On device: a verified genmirror base
     // URL + pubkey. In the sim: a local dir (blueprint_local) is used for rendering and the apply is
     // mocked. blueprint_local wins when set.
-    const char *blueprint_base_url; // e.g. <genmirror>/blueprints/stable/arch
+    const char *blueprint_base_url; // e.g. <genmirror>/blueprints/edge/arch
     const char *blueprint_pubkey;   // /etc/feather/genmirror.pub
     const char *blueprint_local;    // local dir holding configure.toml (sim / offline)
 } oobe_cfg_t;

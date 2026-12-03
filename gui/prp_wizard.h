@@ -19,7 +19,7 @@ typedef struct {
     const char *disks;            // target disks, e.g. "Internal storage (mmcblk0)"
     const char *wifi_ssids;       // mock scan results (newline-separated) until prp-net lands
     // Desktop/login-manager/account/timezone are NOT asked here — they're first-boot OOBE.
-    const char *blueprint_base_url; // genmirror blueprints base, e.g. ".../blueprints/stable".
+    const char *blueprint_base_url; // genmirror blueprints base, e.g. ".../blueprints/edge".
                                   // The wizard fetches <base>/index.toml (verified) for the flavor
                                   // list, so adding a flavor needs no PRP rebuild.
     const char *blueprint_pubkey; // trust anchor for the fetched index (genmirror.pub).
