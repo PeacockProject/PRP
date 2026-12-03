@@ -140,6 +140,34 @@ load_config() {
   FW_RUNTIME_AUX_SUBDIR="${FW_RUNTIME_AUX_SUBDIR:-}"
   FW_RUNTIME_AUX_FSTYPE="${FW_RUNTIME_AUX_FSTYPE:-ext4}"
   FW_RUNTIME_AUX_FILES="${FW_RUNTIME_AUX_FILES:-}"
+
+  # --- Wi-Fi bring-up --------------------------------------------------------
+  # Per-device policy, templated into /etc/prp/wifi.conf and consumed by
+  # prp-net. The shared helper knows how to apply a MAC source, load a module
+  # chain, and recover a wedged supplicant; it knows nothing about any specific
+  # board, driver, or partition layout.
+  #
+  # Ordered module chain for this device's Wi-Fi stack. The module that boots a
+  # remoteproc must come last. Empty = the generic cfg80211/mac80211 pair only.
+  WIFI_MODULES="${WIFI_MODULES:-}"
+  # Where the per-device WLAN MAC lives, tried in order. Relative paths are
+  # resolved under FW_AUX_MNT; absolute paths are used as-is. Empty = leave the
+  # driver/DT address alone.
+  WIFI_MAC_FILES="${WIFI_MAC_FILES:-}"
+  # Byte offset of the 6-byte MAC inside each file above.
+  WIFI_MAC_OFFSET="${WIFI_MAC_OFFSET:-0}"
+  # Escape hatch for MACs embedded in calibration/NV data (the same blob that
+  # can carry IMEI): a trusted shell snippet that prints the MAC. Runs only
+  # when WIFI_MAC_FILES yields nothing. FW_AUX_MNT / FW_RUNTIME_MNT are in scope.
+  WIFI_MAC_CMD="${WIFI_MAC_CMD:-}"
+  # "stable" = if no source yields a valid MAC, derive a locally-administered
+  # one from WIFI_MAC_SEED (or the eMMC CID / DT serial). Empty = no fallback.
+  WIFI_MAC_FALLBACK="${WIFI_MAC_FALLBACK:-}"
+  # Seed file for the fallback MAC. Empty = try eMMC CID, then DT serial.
+  WIFI_MAC_SEED="${WIFI_MAC_SEED:-}"
+  # Restart a wedged supplicant once per boot when a scan returns nothing
+  # (1 = enabled, 0 = disabled). Skipped while associated.
+  WIFI_SCAN_RETRY="${WIFI_SCAN_RETRY:-1}"
 }
 
 # Substitute the @PRP_*@ template tokens in a copy of /init. Single-sourced so

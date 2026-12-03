@@ -1315,8 +1315,11 @@ start_firmware_runtime() {
 
   # Cores with auto_boot=false request nothing until told to. Start them in the
   # background: a PAS bring-up can take tens of seconds and must never stall the
-  # recovery session behind it.
-  if [ -n "${FW_RUNTIME_RPROC_FW:-}" ]; then
+  # recovery session behind it. Only do this when the core is already
+  # registered; a modular PIL is loaded later by prp-net, which starts it after
+  # the profile's control/driver modules are in place.
+  if [ -n "${FW_RUNTIME_RPROC_FW:-}" ] && \
+     prp_rproc_present_by_firmware "$FW_RUNTIME_RPROC_FW"; then
     (
       prp_rproc_start_by_firmware "$FW_RUNTIME_RPROC_FW" || true
     ) &

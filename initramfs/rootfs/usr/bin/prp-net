@@ -25,12 +25,24 @@ STATUS_OUT=/tmp/prp-net-status
 # /etc/prp/wifi-country, or pass PRP_WIFI_COUNTRY in the env). Empty = world
 # domain, which is fine for 2.4GHz everywhere; a country is only needed for 5GHz.
 WIFI_COUNTRY="${PRP_WIFI_COUNTRY:-$(cat /etc/prp/wifi-country 2>/dev/null || true)}"
+# Per-device Wi-Fi policy (module chain, MAC source, scan recovery), templated
+# from the device profile at image build time. The defaults keep the helper
+# useful when the file is absent; no board or driver is named here.
+WIFI_MODULES="${WIFI_MODULES:-}"
+WIFI_MAC_FILES="${WIFI_MAC_FILES:-}"
+WIFI_MAC_OFFSET="${WIFI_MAC_OFFSET:-0}"
+WIFI_MAC_CMD="${WIFI_MAC_CMD:-}"
+WIFI_MAC_FALLBACK="${WIFI_MAC_FALLBACK:-}"
+WIFI_MAC_SEED="${WIFI_MAC_SEED:-}"
+WIFI_SCAN_RETRY="${WIFI_SCAN_RETRY:-1}"
+[ -r /etc/prp/wifi.conf ] && . /etc/prp/wifi.conf
 
 log() { echo "prp-net: $*" >&2; }
 
 # Load the wifi driver if it isn't already (modules live on the rootfs; the boot
-# kernel ships none). modprobe pulls cfg80211/mac80211/wcnss_ctrl + brings up the
-# wcnss remoteproc, after which wlan0 appears. Idempotent + best-effort.
+# kernel may ship none). The device profile's ordered WIFI_MODULES chain is
+# loaded here; a chain that boots a remoteproc must put that module last.
+# Idempotent + best-effort.
 WIFI_MODULES_TRIED=0
 wifi_present() {
 	for d in /sys/class/net/*; do
@@ -53,18 +65,133 @@ ensure_firmware_runtime() {
 	[ -n "${FW_RUNTIME_PART:-}${FW_RUNTIME_AUX_PART:-}" ] || return 0
 	. /usr/lib/prp/firmware-runtime.sh
 	prp_firmware_runtime_setup >/dev/null 2>&1 || true
-	# A failed early probe leaves the WCNSS remoteproc offline even though the
-	# firmware path is now live; start it (idempotent) so wcn36xx can probe.
-	if [ -n "${FW_RUNTIME_RPROC_FW:-}" ]; then
-		( prp_rproc_start_by_firmware "$FW_RUNTIME_RPROC_FW" >/dev/null 2>&1 || true ) &
-	fi
+	# A configured remoteproc is started from load_wifi_modules(), after the
+	# profile's control/driver modules are registered. Starting it here would
+	# let the firmware's boot handshake race the driver probe.
 	return 0
+}
+
+# mac80211 copies the DT `local-mac-address` property into the permanent address
+# and otherwise leaves it zero. A zero MAC makes the kernel reject IFF_UP
+# ("Cannot assign requested address"), so profiles that declare a MAC source get
+# the real per-device address applied before the interface is brought up.
+# If the profile opts into WIFI_MAC_FALLBACK=stable, a locally-administered
+# address derived from a stable seed keeps Wi-Fi usable on a wiped persist.
+#
+# Accept aa:bb:…, aa-bb-…, or 12 bare hex digits; reject all-zero, broadcast,
+# and multicast addresses. Prints the canonical lowercase colon form.
+normalize_mac() {
+	mac=$(printf '%s' "${1:-}" | tr 'A-F' 'a-f' | tr -d '[:space:]')
+	case "$mac" in
+		??:??:??:??:??:??) hex=$(printf '%s' "$mac" | tr -d ':') ;;
+		??-??-??-??-??-??) hex=$(printf '%s' "$mac" | tr -d '-') ;;
+		????????????) hex="$mac" ;;
+		*) return 1 ;;
+	esac
+	[ ${#hex} -eq 12 ] || return 1
+	case "$hex" in
+		*[!0-9a-f]*) return 1 ;;
+		000000000000|ffffffffffff) return 1 ;;
+		[0-9a-f][13579bdf]*) return 1 ;;
+	esac
+	printf '%s' "$hex" | sed 's/../&:/g; s/:$//'
+}
+
+mac_from_file() {
+	[ -r "$1" ] || return 1
+	hex=$(xxd -p -s "${2:-0}" -l 6 "$1" 2>/dev/null | tr -d '\n')
+	[ ${#hex} -eq 12 ] || return 1
+	normalize_mac "$hex"
+}
+
+# Escape hatch for a MAC embedded in vendor calibration/NV data (often the same
+# blob as the IMEI). The profile supplies a trusted shell snippet that prints
+# the MAC; it runs in a subshell that inherits FW_AUX_MNT/FW_RUNTIME_MNT and the
+# rest of this helper's variables, and only when the declared files yielded
+# nothing.
+mac_from_cmd() {
+	[ -n "$WIFI_MAC_CMD" ] || return 1
+	# Guarantee the documented mount points even when init skipped the firmware
+	# runtime (a recovery re-entry session), so snippets can rely on them.
+	FW_AUX_MNT="${FW_AUX_MNT:-/mnt/prp_firmware_aux}"
+	FW_RUNTIME_MNT="${FW_RUNTIME_MNT:-/mnt/prp_firmware}"
+	# Keep the output even on a non-zero exit: a parser may print the MAC and
+	# then fail a trailing cleanup step. The token still has to validate.
+	out=$(eval "$WIFI_MAC_CMD" 2>/dev/null) || true
+	case $- in *f*) glob=1 ;; *) glob=0 ;; esac
+	set -f
+	for tok in $out; do
+		tok=${tok##*=}
+		mac=$(normalize_mac "$tok" 2>/dev/null || true)
+		if [ -n "$mac" ]; then
+			[ "$glob" = 1 ] || set +f
+			printf '%s' "$mac"
+			return 0
+		fi
+	done
+	[ "$glob" = 1 ] || set +f
+	return 1
+}
+
+fallback_mac() {
+	seed=""
+	if [ -n "$WIFI_MAC_SEED" ] && [ -r "$WIFI_MAC_SEED" ]; then
+		seed=$(tr -d '\000' <"$WIFI_MAC_SEED" 2>/dev/null)
+	fi
+	if [ -z "$seed" ]; then
+		for s in /sys/block/mmcblk0/device/cid /sys/firmware/devicetree/base/serial-number; do
+			[ -r "$s" ] || continue
+			seed=$(tr -d '\000' <"$s" 2>/dev/null)
+			[ -n "$seed" ] && break
+		done
+	fi
+	[ -n "$seed" ] || seed=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
+	hex=$(printf '%s' "$seed" | sha256sum 2>/dev/null | cut -c1-10)
+	[ ${#hex} -eq 10 ] || hex=1234567890
+	# 02:… is a locally administered unicast address.
+	echo "02:$(printf '%s' "$hex" | sed 's/../&:/g; s/:$//')"
+}
+
+ensure_iface_mac() {
+	iface="$1"
+	# Opt-in: a profile that knows its driver/DT leaves a valid address alone.
+	[ -n "$WIFI_MAC_FILES$WIFI_MAC_CMD" ] || return 0
+	cur=$(cat "/sys/class/net/$iface/address" 2>/dev/null || true)
+	case "$cur" in
+		""|00:00:00:00:00:00) ;;
+		*) return 0 ;;
+	esac
+	aux="${FW_AUX_MNT:-/mnt/prp_firmware_aux}"
+	mac=""
+	for f in $WIFI_MAC_FILES; do
+		case "$f" in
+			/*) p="$f" ;;
+			*) p="$aux/$f" ;;
+		esac
+		mac=$(mac_from_file "$p" "$WIFI_MAC_OFFSET" 2>/dev/null || true)
+		[ -n "$mac" ] && break
+	done
+	[ -n "$mac" ] || mac=$(mac_from_cmd 2>/dev/null || true)
+	if [ -n "$mac" ] && ip link set "$iface" address "$mac" 2>/dev/null; then
+		log "applied MAC $mac to $iface"
+		return 0
+	fi
+	# No usable source, or the kernel rejected the entry (e.g. multicast).
+	# Keep the interface usable with a generated address if the profile allows.
+	if [ "$WIFI_MAC_FALLBACK" = "stable" ]; then
+		mac=$(fallback_mac)
+		if ip link set "$iface" address "$mac" 2>/dev/null; then
+			log "applied fallback MAC $mac to $iface"
+			return 0
+		fi
+	fi
+	log "could not set a MAC on $iface"
 }
 
 load_wifi_modules() {
 	[ "$WIFI_MODULES_TRIED" = 1 ] && return 0
 	WIFI_MODULES_TRIED=1
-	# Before any probe: a builtin ath10k may already have wlan0 up, but the
+	# Before any probe: a builtin driver may already have wlan0 up, but the
 	# firmware it pulls at mission-mode start can still live on that partition.
 	ensure_firmware_runtime
 	wifi_present && return 0
@@ -86,17 +213,23 @@ load_wifi_modules() {
 			echo "$ovl/lib/firmware" > /sys/module/firmware_class/parameters/path 2>/dev/null || true
 	fi
 
-	# Bring up the wcnss core first (qcom_wcnss PIL remoteproc loads wcnss.mdt),
-	# then the wifi driver (pulls cfg80211/mac80211/wcnss_ctrl via modules.dep).
-	# Load the full chain in dependency order. modules.dep from the cross-build
-	# doesn't always capture wcn36xx's deps, so don't rely on modprobe pulling
-	# them - load each explicitly so the symbols are present when wcn36xx inserts.
-	log "loading wifi stack (wcnss PIL + cfg80211/mac80211/wcnss_ctrl + wcn36xx)"
-	for m in qcom_wcnss_pil cfg80211 mac80211 wcnss_ctrl wcn36xx; do
+	# The device profile declares the ordered chain (WIFI_MODULES); the module
+	# that boots a remoteproc must come last, after the control/driver modules
+	# are registered. Default to the generic 802.11 stack when the profile has
+	# no special needs. Word splitting is intentional.
+	log "loading wifi stack: ${WIFI_MODULES:-cfg80211 mac80211}"
+	for m in ${WIFI_MODULES:-cfg80211 mac80211}; do
 		modprobe "$m" 2>/dev/null || true
 	done
 
-	# wcnss core boot + NV load takes a few seconds; wait for the wifi iface.
+	# If the remoteproc driver was already resident (retry after a failed
+	# probe), modprobe is a no-op and the core stays down; start it explicitly.
+	# Only devices whose profile names the rproc firmware need this.
+	if [ -n "${FW_RUNTIME_RPROC_FW:-}" ] && command -v prp_rproc_start_by_firmware >/dev/null 2>&1; then
+		prp_rproc_start_by_firmware "$FW_RUNTIME_RPROC_FW" >/dev/null 2>&1 || true
+	fi
+
+	# Core boot + firmware load takes a few seconds; wait for the wifi iface.
 	i=0
 	while [ "$i" -lt 20 ]; do
 		wifi_present && return 0
@@ -120,7 +253,18 @@ detect_iface() {
 }
 
 iface_up() {
-	ip link set "$1" up 2>/dev/null || ifconfig "$1" up 2>/dev/null || true
+	iface="$1"
+	ensure_iface_mac "$iface"
+	# The interface can appear before the driver has finished downloading
+	# firmware, and IFF_UP bounces until then. Retry briefly instead of giving
+	# up on the first EIO/EADDRNOTAVAIL.
+	i=0
+	while [ "$i" -lt 10 ]; do
+		ip link set "$iface" up 2>/dev/null && return 0
+		ifconfig "$iface" up 2>/dev/null && return 0
+		i=$((i + 1)); sleep 1
+	done
+	return 0
 }
 
 ensure_wpa() {
@@ -148,16 +292,45 @@ ensure_wpa() {
 	return 0
 }
 
-cmd_scan() {
-	: >"$SCAN_OUT"
-	iface=$(detect_iface) || { log "no wifi interface"; return 1; }
-	ensure_wpa "$iface" || { log "wpa_supplicant not ready"; return 1; }
+scan_once() {
+	iface="$1"
 	wpa_cli -i "$iface" scan >/dev/null 2>&1
 	sleep 3
 	# scan_results columns: bssid / freq / signal / flags / ssid(rest)
 	wpa_cli -i "$iface" scan_results 2>/dev/null \
 		| awk 'NR>1 { s=""; for (i=5;i<=NF;i++) s=s (i>5?" ":"") $i; if (s!="") print s }' \
-		| sort -u | grep -v '^$' >"$SCAN_OUT"
+		| sort -u | grep -v '^$'
+}
+
+cmd_scan() {
+	: >"$SCAN_OUT"
+	iface=$(detect_iface) || { log "no wifi interface"; return 1; }
+	ensure_wpa "$iface" || { log "wpa_supplicant not ready"; return 1; }
+	scan_once "$iface" >"$SCAN_OUT"
+	# A supplicant started before the driver finished probing can stay wedged:
+	# status works, scans never return results. Restart it once per boot, but
+	# only from a settled state — never mid-association, or a scan would drop
+	# the connection attempt. The marker avoids repeated churn on a device that
+	# simply has no networks in range; it is cleared when a scan succeeds.
+	marker="/tmp/prp-net-wpa-restarted-$iface"
+	st=$(wpa_cli -i "$iface" status 2>/dev/null | sed -n 's/^wpa_state=//p')
+	case "$st" in
+		""|INACTIVE|DISCONNECTED) can_restart=1 ;;
+		*) can_restart=0 ;;
+	esac
+	if [ -s "$SCAN_OUT" ]; then
+		rm -f "$marker"
+	elif [ "${WIFI_SCAN_RETRY:-1}" = "1" ] && [ "$can_restart" = 1 ] && [ ! -e "$marker" ]; then
+		log "empty scan; restarting wpa_supplicant"
+		: >"$marker"
+		wpa_cli -i "$iface" terminate >/dev/null 2>&1
+		sleep 1
+		rm -rf "$WPA_CTRL"
+		if ensure_wpa "$iface"; then
+			scan_once "$iface" >"$SCAN_OUT"
+			[ -s "$SCAN_OUT" ] && rm -f "$marker"
+		fi
+	fi
 	cat "$SCAN_OUT"
 }
 

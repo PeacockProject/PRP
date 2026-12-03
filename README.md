@@ -104,6 +104,32 @@ the initramfs. Split configs keep it as a separate `PRP_ROOTFS` ext4 image
 > device port is `samsung-jflte`, so on-device install for jflte needs that
 > mapping aligned first.
 
+### Wi-Fi bring-up
+
+`prp-net` is device-agnostic: a port declares its policy in
+`configs/<target>.env`, and `assemble-rootfs-feather.sh` templates it into
+`/etc/prp/wifi.conf`. No board or driver is named in the shared helper.
+
+| Knob | Meaning |
+|---|---|
+| `WIFI_MODULES` | Ordered module chain. The module that boots a remoteproc goes last. Empty = `cfg80211 mac80211`. |
+| `WIFI_MAC_FILES` | Space-separated raw 6-byte MAC sources, tried in order. Relative paths resolve under `FW_AUX_MNT`; absolute paths are used as-is. Empty = leave the driver/DT address alone. |
+| `WIFI_MAC_OFFSET` | Byte offset of the 6-byte MAC in each file (default 0). |
+| `WIFI_MAC_CMD` | Trusted shell snippet that prints the MAC, for calibration/NV data (often the same blob as the IMEI) where a fixed offset is not enough. Runs only when `WIFI_MAC_FILES` yields nothing; `FW_AUX_MNT`/`FW_RUNTIME_MNT` are in scope. |
+| `WIFI_MAC_FALLBACK` | `stable` = derive a locally-administered MAC from `WIFI_MAC_SEED`/eMMC CID/DT serial when no source works. Empty = no fallback. |
+| `WIFI_MAC_SEED` | Seed file for the fallback MAC. Empty = eMMC CID, then DT serial. |
+| `WIFI_SCAN_RETRY` | Restart a wedged supplicant once per boot when a scan returns nothing (default 1). Skipped while associated. |
+
+A zero `wlan*` MAC is a common porting issue: mac80211 uses the DT
+`local-mac-address` if present and otherwise leaves the address at
+`00:00:00:00:00:00`, which makes `IFF_UP` fail. Bootloaders generally do not
+know the Wi-Fi MAC — it is vendor calibration/NV data, often stored alongside
+the IMEI — so point `WIFI_MAC_FILES` at the partition that holds it, or
+`WIFI_MAC_CMD` at a parser when the layout is not a fixed 6-byte field. Relative
+paths need `FW_RUNTIME_AUX_PART`, which mounts that partition at `FW_AUX_MNT`;
+use an absolute path if another mechanism already mounted it. Both are trusted
+build-time profile content, not user input.
+
 ## Building a recovery image
 
 Quick start (standalone):

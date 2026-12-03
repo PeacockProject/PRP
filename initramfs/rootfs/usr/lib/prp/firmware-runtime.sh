@@ -256,6 +256,24 @@ prp_firmware_runtime_setup() {
   return 1
 }
 
+# True when a remoteproc configured for $1 has already been registered. Lets
+# init start builtin cores without queueing a start for a modular one that
+# prp-net will bring up after the profile's control/driver modules are loaded.
+prp_rproc_present_by_firmware() {
+  local want="$1"
+  local rp=""
+
+  [ -n "$want" ] || return 1
+  [ -d "$PRP_RPROC_CLASS" ] || return 1
+
+  for rp in "$PRP_RPROC_CLASS"/remoteproc*; do
+    [ -r "$rp/firmware" ] || continue
+    [ "$($BB cat "$rp/firmware" 2>/dev/null)" = "$want" ] && return 0
+  done
+
+  return 1
+}
+
 # Start a remoteproc by the firmware file it was configured with — matching on
 # the `firmware` attribute rather than the rproc name, because the name is the
 # platform device address and tells you nothing about which core it is.
