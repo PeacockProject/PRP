@@ -50,9 +50,14 @@ ensure_firmware_runtime() {
 		. "$fwconf"
 		break
 	done
-	[ -n "${FW_RUNTIME_PART:-}" ] || return 0
+	[ -n "${FW_RUNTIME_PART:-}${FW_RUNTIME_AUX_PART:-}" ] || return 0
 	. /usr/lib/prp/firmware-runtime.sh
 	prp_firmware_runtime_setup >/dev/null 2>&1 || true
+	# A failed early probe leaves the WCNSS remoteproc offline even though the
+	# firmware path is now live; start it (idempotent) so wcn36xx can probe.
+	if [ -n "${FW_RUNTIME_RPROC_FW:-}" ]; then
+		( prp_rproc_start_by_firmware "$FW_RUNTIME_RPROC_FW" >/dev/null 2>&1 || true ) &
+	fi
 	return 0
 }
 
@@ -75,7 +80,10 @@ load_wifi_modules() {
 		mkdir -p /lib
 		[ -e /lib/modules ]  || ln -sfn "$ovl/usr/lib/modules" /lib/modules
 		[ -e /lib/firmware ] || ln -sfn "$ovl/lib/firmware" /lib/firmware
-		echo "$ovl/lib/firmware" > /sys/module/firmware_class/parameters/path 2>/dev/null || true
+		# Keep a runtime path (modem/image, …) installed by init; only fall
+		# back to the baked tree when nothing has claimed the parameter.
+		[ -n "$(cat /sys/module/firmware_class/parameters/path 2>/dev/null)" ] || \
+			echo "$ovl/lib/firmware" > /sys/module/firmware_class/parameters/path 2>/dev/null || true
 	fi
 
 	# Bring up the wcnss core first (qcom_wcnss PIL remoteproc loads wcnss.mdt),

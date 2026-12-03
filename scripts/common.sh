@@ -131,6 +131,15 @@ load_config() {
   # Firmware filename of a remoteproc to start once that path is live (only for
   # cores whose PAS descriptor sets auto_boot=false). Empty = start nothing.
   FW_RUNTIME_RPROC_FW="${FW_RUNTIME_RPROC_FW:-}"
+  #
+  # Small fixed-path blobs that the primary runtime partition cannot provide.
+  # They are copied into the baked /lib/firmware tree (the loader's fallback
+  # after firmware_class.path), e.g. wcn36xx's per-device NV file on persist.
+  # FW_RUNTIME_AUX_FILES is a space-separated source:destination list.
+  FW_RUNTIME_AUX_PART="${FW_RUNTIME_AUX_PART:-}"
+  FW_RUNTIME_AUX_SUBDIR="${FW_RUNTIME_AUX_SUBDIR:-}"
+  FW_RUNTIME_AUX_FSTYPE="${FW_RUNTIME_AUX_FSTYPE:-ext4}"
+  FW_RUNTIME_AUX_FILES="${FW_RUNTIME_AUX_FILES:-}"
 }
 
 # Substitute the @PRP_*@ template tokens in a copy of /init. Single-sourced so

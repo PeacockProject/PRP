@@ -1308,7 +1308,7 @@ start_firmware_runtime() {
     . "$fwconf"
     break
   done
-  [ -n "${FW_RUNTIME_PART:-}" ] || return 0
+  [ -n "${FW_RUNTIME_PART:-}${FW_RUNTIME_AUX_PART:-}" ] || return 0
 
   . /usr/lib/prp/firmware-runtime.sh
   prp_firmware_runtime_setup || return 0
