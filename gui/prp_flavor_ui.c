@@ -1,0 +1,588 @@
+// PRP flavor manager (see prp_flavor_ui.h). Lists the installed flavors from
+// `prp-flavor list --machine`, switches the boot default, removes a flavor, and
+// adds one from the signed blueprint index. Destructive work is delegated to
+// /usr/bin/prp-flavor; the UI only renders state and runs commands.
+
+#include <stdarg.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#define LV_CONF_INCLUDE_SIMPLE 1
+#include "lvgl/lvgl.h"
+
+#include "blueprint.h"
+#include "prp_flavor_ui.h"
+#include "prp_theme.h"
+#include "prp_ui.h"
+
+LV_FONT_DECLARE(pk_serif_30);
+LV_FONT_DECLARE(pk_serif_44);
+LV_FONT_DECLARE(pk_mono_16);
+LV_FONT_DECLARE(pk_mono_20);
+LV_FONT_DECLARE(pk_mono_26);
+
+#define MAX_FLAVORS 32
+#define MAX_NAME 64
+
+typedef struct {
+    char name[MAX_NAME];
+    int is_default;
+    int configured;
+} flavor_entry_t;
+
+enum { VIEW_LIST, VIEW_ADD, VIEW_CONFIRM };
+
+static struct {
+    prp_flavor_cfg_t cfg;
+    int margin, gap;
+    const lv_font_t *f_title, *f_body, *f_small;
+    lv_obj_t *root;
+    lv_obj_t *list;
+    char error[320];
+    flavor_entry_t entries[MAX_FLAVORS];
+    int n_entries;
+    int demo_loaded; // seed the demo entries once; mutations must survive rebuilds
+    char avail[MAX_FLAVORS][MAX_NAME];
+    int n_avail;
+} F;
+
+static lv_timer_t *g_view_timer = NULL;
+static int g_next_view = VIEW_LIST;
+static char g_pending_name[MAX_NAME];
+
+static int clampi(int v, int lo, int hi) {
+    if(v < lo) return lo;
+    if(v > hi) return hi;
+    return v;
+}
+
+static void set_error(const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(F.error, sizeof F.error, fmt, ap);
+    va_end(ap);
+}
+
+static void error_from_output(const char *prefix, const char *out) {
+    char line[220];
+    const char *p = out ? out : "";
+    while(*p == '\n' || *p == '\r' || *p == ' ') p++;
+    size_t n = 0;
+    while(p[n] && p[n] != '\n' && p[n] != '\r' && n + 1 < sizeof line) {
+        line[n] = p[n];
+        n++;
+    }
+    line[n] = '\0';
+    if(line[0]) set_error("%s: %s", prefix, line);
+    else set_error("%s", prefix);
+}
+
+static const char *flavor_bin(void) {
+    const char *e = getenv("PRP_FLAVOR_BIN");
+    if(e && *e) return e;
+    if(access("/usr/bin/prp-flavor", X_OK) == 0) return "/usr/bin/prp-flavor";
+    return "prp-flavor";
+}
+
+static int run_capture(const char *cmd, char *out, size_t cap) {
+    out[0] = '\0';
+    FILE *fp = popen(cmd, "r");
+    if(!fp) {
+        snprintf(out, cap, "could not run command");
+        return -1;
+    }
+    size_t off = 0;
+    char line[512];
+    while(fgets(line, sizeof line, fp)) {
+        size_t n = strlen(line);
+        if(off + n + 1 < cap) {
+            memcpy(out + off, line, n);
+            off += n;
+            out[off] = '\0';
+        }
+    }
+    int st = pclose(fp);
+    if(WIFEXITED(st)) return WEXITSTATUS(st);
+    return -1;
+}
+
+static int run_sync(const char *cmd, char *out, size_t cap) {
+    int rc = run_capture(cmd, out, cap);
+    if(out[0]) prp_ui_log_append(out, strlen(out));
+    return rc;
+}
+
+// Quote a flavor name for /bin/sh. Names are validated by prp-flavor too, but
+// quoting keeps a malformed directory name from becoming shell syntax.
+static void shell_quote(char *dst, size_t cap, const char *src) {
+    size_t o = 0;
+    if(cap < 3) return;
+    dst[o++] = '\'';
+    for(; src && *src && o + 5 < cap; src++) {
+        if(*src == '\'') {
+            memcpy(dst + o, "'\\''", 4);
+            o += 4;
+        } else {
+            dst[o++] = *src;
+        }
+    }
+    dst[o++] = '\'';
+    dst[o] = '\0';
+}
+
+static void load_entries(void) {
+    if(F.cfg.demo) {
+        if(F.demo_loaded) return; // keep local add/remove/default changes
+        snprintf(F.entries[0].name, MAX_NAME, "arch");
+        F.entries[0].is_default = 1;
+        F.entries[0].configured = 1;
+        snprintf(F.entries[1].name, MAX_NAME, "debian");
+        F.entries[1].is_default = 0;
+        F.entries[1].configured = 0;
+        F.n_entries = 2;
+        F.demo_loaded = 1;
+        return;
+    }
+    F.n_entries = 0;
+
+    char cmd[512], out[4096];
+    snprintf(cmd, sizeof cmd, "PATH=/usr/bin:/bin:/usr/sbin:/sbin %s list --machine 2>&1",
+             flavor_bin());
+    int rc = run_capture(cmd, out, sizeof out);
+    char *p = out;
+    while(*p && F.n_entries < MAX_FLAVORS) {
+        char *nl = strchr(p, '\n');
+        if(nl) *nl = '\0';
+        char *t1 = strchr(p, '\t');
+        if(t1) {
+            char *t2 = strchr(t1 + 1, '\t');
+            if(t2) {
+                *t1 = '\0';
+                *t2 = '\0';
+                flavor_entry_t *e = &F.entries[F.n_entries];
+                snprintf(e->name, sizeof e->name, "%s", p);
+                e->is_default = strcmp(t1 + 1, "default") == 0;
+                e->configured = strcmp(t2 + 1, "configured") == 0;
+                if(e->name[0]) F.n_entries++;
+            }
+        }
+        if(!nl) break;
+        p = nl + 1;
+    }
+    if(F.n_entries == 0 && rc != 0) {
+        error_from_output("could not read installed flavors", out);
+    }
+}
+
+static lv_obj_t *new_root(void) {
+    lv_obj_t *root = lv_obj_create(lv_scr_act());
+    lv_obj_set_size(root, F.cfg.screen_w, F.cfg.screen_h);
+    lv_obj_center(root);
+    lv_obj_set_style_bg_color(root, lv_color_hex(PK_BG), 0);
+    lv_obj_set_style_bg_grad_color(root, lv_color_hex(0x0A1018), 0);
+    lv_obj_set_style_bg_grad_dir(root, LV_GRAD_DIR_VER, 0);
+    lv_obj_set_style_bg_opa(root, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(root, 0, 0);
+    lv_obj_set_style_radius(root, 0, 0);
+    lv_obj_set_style_pad_all(root, F.margin, 0);
+    lv_obj_set_style_pad_row(root, F.gap, 0);
+    lv_obj_set_flex_flow(root, LV_FLEX_FLOW_COLUMN);
+    lv_obj_clear_flag(root, LV_OBJ_FLAG_SCROLLABLE);
+    F.root = root;
+    return root;
+}
+
+static lv_obj_t *make_label(lv_obj_t *parent, const char *text, const lv_font_t *font,
+                            uint32_t color, bool wrap) {
+    lv_obj_t *l = lv_label_create(parent);
+    lv_label_set_text(l, text);
+    lv_obj_set_style_text_font(l, font, 0);
+    lv_obj_set_style_text_color(l, lv_color_hex(color), 0);
+    if(wrap) {
+        lv_obj_set_width(l, lv_pct(100));
+        lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
+    }
+    return l;
+}
+
+static lv_obj_t *make_btn(lv_obj_t *parent, const char *text, bool primary,
+                          lv_event_cb_t cb, void *ud, bool small) {
+    lv_obj_t *btn = lv_btn_create(parent);
+    lv_obj_set_height(btn, small ? clampi(F.cfg.screen_h / 20, 36, 64)
+                                 : clampi(F.cfg.screen_h / 14, 52, 110));
+    lv_obj_set_width(btn, LV_SIZE_CONTENT);
+    lv_obj_set_style_bg_color(btn, lv_color_hex(primary ? PK_TEALDK : PK_PANEL2), 0);
+    lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_color(btn, lv_color_hex(primary ? PK_TEAL : PK_LINE), 0);
+    lv_obj_set_style_border_width(btn, 1, 0);
+    lv_obj_set_style_radius(btn, 10, 0);
+    lv_obj_set_style_pad_hor(btn, clampi(F.gap, 10, 18), 0);
+    lv_obj_set_style_pad_ver(btn, 4, 0);
+    lv_obj_set_style_bg_color(btn, lv_color_hex(PK_TEALDK), LV_STATE_PRESSED);
+    if(cb) lv_obj_add_event_cb(btn, cb, LV_EVENT_CLICKED, ud);
+    lv_obj_t *l = lv_label_create(btn);
+    lv_label_set_text(l, text);
+    lv_obj_set_style_text_font(l, small ? F.f_small : F.f_body, 0);
+    lv_obj_set_style_text_color(l, lv_color_hex(PK_CREAM), 0);
+    lv_obj_center(l);
+    return btn;
+}
+
+static void disable_btn(lv_obj_t *btn) {
+    lv_obj_add_state(btn, LV_STATE_DISABLED);
+    lv_obj_set_style_bg_opa(btn, LV_OPA_40, LV_STATE_DISABLED);
+    lv_obj_set_style_border_color(btn, lv_color_hex(PK_LINE), LV_STATE_DISABLED);
+}
+
+static void close_root(void) {
+    if(F.root) {
+        lv_obj_del(F.root);
+        F.root = NULL;
+    }
+}
+
+static void build_list(void);
+static void build_add(void);
+static void build_confirm(const char *name);
+
+static void view_timer_cb(lv_timer_t *t) {
+    lv_timer_del(t);
+    g_view_timer = NULL;
+    close_root();
+    if(g_next_view == VIEW_ADD) build_add();
+    else if(g_next_view == VIEW_CONFIRM) build_confirm(g_pending_name);
+    else build_list();
+}
+
+static void schedule_view(int view, const char *name) {
+    g_next_view = view;
+    if(name) snprintf(g_pending_name, sizeof g_pending_name, "%s", name);
+    else g_pending_name[0] = '\0';
+    if(g_view_timer) return;
+    g_view_timer = lv_timer_create(view_timer_cb, 30, NULL);
+}
+
+static void back_cb(lv_event_t *e) {
+    (void)e;
+    if(F.root) {
+        lv_obj_del_async(F.root);
+        F.root = NULL;
+    }
+}
+
+static void demo_set_default(const char *name) {
+    for(int i = 0; i < F.n_entries; i++)
+        F.entries[i].is_default = strcmp(F.entries[i].name, name) == 0;
+}
+
+static void demo_remove(const char *name) {
+    int out = 0;
+    for(int i = 0; i < F.n_entries; i++) {
+        if(strcmp(F.entries[i].name, name) == 0) continue;
+        if(out != i) F.entries[out] = F.entries[i];
+        out++;
+    }
+    F.n_entries = out;
+}
+
+static void set_default_cb(lv_event_t *e) {
+    const char *name = (const char *)lv_event_get_user_data(e);
+    if(F.cfg.demo) {
+        demo_set_default(name);
+        F.error[0] = '\0';
+        schedule_view(VIEW_LIST, NULL);
+        return;
+    }
+    char q[MAX_NAME * 2], cmd[512], out[2048];
+    shell_quote(q, sizeof q, name);
+    snprintf(cmd, sizeof cmd, "PATH=/usr/bin:/bin:/usr/sbin:/sbin %s default %s 2>&1",
+             flavor_bin(), q);
+    if(run_sync(cmd, out, sizeof out) != 0) error_from_output("could not set the default flavor", out);
+    else F.error[0] = '\0';
+    schedule_view(VIEW_LIST, NULL);
+}
+
+static void remove_flavor_cb(lv_event_t *e) {
+    const char *name = (const char *)lv_event_get_user_data(e);
+    if(F.cfg.demo) {
+        demo_remove(name);
+        F.error[0] = '\0';
+        schedule_view(VIEW_LIST, NULL);
+        return;
+    }
+    char q[MAX_NAME * 2], cmd[512], out[2048];
+    shell_quote(q, sizeof q, name);
+    snprintf(cmd, sizeof cmd, "PATH=/usr/bin:/bin:/usr/sbin:/sbin %s remove %s 2>&1",
+             flavor_bin(), q);
+    if(run_sync(cmd, out, sizeof out) != 0) error_from_output("could not remove the flavor", out);
+    else F.error[0] = '\0';
+    schedule_view(VIEW_LIST, NULL);
+}
+
+static void remove_cb(lv_event_t *e) {
+    const char *name = (const char *)lv_event_get_user_data(e);
+    schedule_view(VIEW_CONFIRM, name);
+}
+
+static void add_picker_cb(lv_event_t *e) {
+    (void)e;
+    schedule_view(VIEW_ADD, NULL);
+}
+
+static void cancel_confirm_cb(lv_event_t *e) {
+    (void)e;
+    schedule_view(VIEW_LIST, NULL);
+}
+
+static void add_flavor_cb(lv_event_t *e) {
+    const char *name = (const char *)lv_event_get_user_data(e);
+    if(F.cfg.demo) {
+        if(F.n_entries < MAX_FLAVORS) {
+            flavor_entry_t *en = &F.entries[F.n_entries++];
+            snprintf(en->name, sizeof en->name, "%s", name);
+            en->is_default = 0;
+            en->configured = 0;
+        }
+        prp_ui_log_appendf("\n[demo] added flavor '%s'\n", name);
+        schedule_view(VIEW_LIST, NULL);
+        return;
+    }
+    char q[MAX_NAME * 2], cmd[512];
+    shell_quote(q, sizeof q, name);
+    snprintf(cmd, sizeof cmd, "PATH=/usr/bin:/bin:/usr/sbin:/sbin %s add %s 2>&1",
+             flavor_bin(), q);
+    if(F.root) {
+        lv_obj_del_async(F.root);
+        F.root = NULL;
+    }
+    prp_ui_log_appendf("\n$ %s\n", cmd);
+    if(F.cfg.run_cmd) F.cfg.run_cmd(cmd);
+    prp_ui_show_log();
+}
+
+static lv_obj_t *make_footer(lv_obj_t *root) {
+    lv_obj_t *footer = lv_obj_create(root);
+    lv_obj_set_width(footer, lv_pct(100));
+    lv_obj_set_height(footer, LV_SIZE_CONTENT);
+    lv_obj_set_style_bg_opa(footer, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(footer, 0, 0);
+    lv_obj_set_style_pad_all(footer, 0, 0);
+    lv_obj_set_style_pad_column(footer, F.gap, 0);
+    lv_obj_set_flex_flow(footer, LV_FLEX_FLOW_ROW);
+    lv_obj_clear_flag(footer, LV_OBJ_FLAG_SCROLLABLE);
+    return footer;
+}
+
+static void add_back_footer(lv_obj_t *root) {
+    lv_obj_t *footer = make_footer(root);
+    lv_obj_t *back = make_btn(footer, "Back", false, back_cb, NULL, false);
+    lv_obj_set_flex_grow(back, 1);
+}
+
+static void build_list(void) {
+    load_entries();
+    new_root();
+    make_label(F.root, "Flavors", F.f_title, PK_CREAM, false);
+    make_label(F.root,
+               "Choose which system boots by default. Adding a flavor keeps the current default.",
+               F.f_small, PK_DIM, true);
+    if(F.error[0]) make_label(F.root, F.error, F.f_small, 0xE06C75, true);
+
+    F.list = lv_obj_create(F.root);
+    lv_obj_set_width(F.list, lv_pct(100));
+    lv_obj_set_height(F.list, 1);
+    lv_obj_set_flex_grow(F.list, 1);
+    lv_obj_set_style_bg_opa(F.list, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(F.list, 0, 0);
+    lv_obj_set_style_pad_all(F.list, 0, 0);
+    lv_obj_set_style_pad_row(F.list, clampi(F.gap, 10, 18), 0);
+    lv_obj_set_flex_flow(F.list, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_scroll_dir(F.list, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(F.list, LV_SCROLLBAR_MODE_AUTO);
+
+    if(F.n_entries == 0) {
+        make_label(F.list, "No flavors installed. Install PeacockOS first.",
+                   F.f_body, PK_DIM, true);
+    }
+
+    for(int i = 0; i < F.n_entries; i++) {
+        flavor_entry_t *e = &F.entries[i];
+        lv_obj_t *row = lv_obj_create(F.list);
+        lv_obj_set_width(row, lv_pct(100));
+        lv_obj_set_height(row, LV_SIZE_CONTENT);
+        lv_obj_set_style_bg_color(row, lv_color_hex(PK_PANEL), 0);
+        lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_color(row, lv_color_hex(PK_LINE), 0);
+        lv_obj_set_style_border_width(row, 1, 0);
+        lv_obj_set_style_radius(row, 14, 0);
+        lv_obj_set_style_pad_all(row, clampi(F.gap, 12, 18), 0);
+        lv_obj_set_style_pad_column(row, clampi(F.gap, 12, 18), 0);
+        lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_clear_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+
+        lv_obj_t *txt = lv_obj_create(row);
+        lv_obj_set_height(txt, LV_SIZE_CONTENT);
+        lv_obj_set_flex_grow(txt, 1);
+        lv_obj_set_style_bg_opa(txt, LV_OPA_TRANSP, 0);
+        lv_obj_set_style_border_width(txt, 0, 0);
+        lv_obj_set_style_pad_all(txt, 0, 0);
+        lv_obj_set_style_pad_row(txt, 3, 0);
+        lv_obj_set_flex_flow(txt, LV_FLEX_FLOW_COLUMN);
+        lv_obj_clear_flag(txt, LV_OBJ_FLAG_SCROLLABLE);
+        make_label(txt, e->name, &pk_serif_30, PK_CREAM, false);
+        char status[192];
+        snprintf(status, sizeof status, "%s · %s",
+                 e->is_default ? "Default" : "Installed",
+                 e->configured ? "set up" : "first-boot setup pending");
+        make_label(txt, status, F.f_small, e->is_default ? PK_TEAL : PK_DIM, true);
+
+        lv_obj_t *btns = lv_obj_create(row);
+        lv_obj_set_width(btns, LV_SIZE_CONTENT);
+        lv_obj_set_height(btns, LV_SIZE_CONTENT);
+        lv_obj_set_style_bg_opa(btns, LV_OPA_TRANSP, 0);
+        lv_obj_set_style_border_width(btns, 0, 0);
+        lv_obj_set_style_pad_all(btns, 0, 0);
+        lv_obj_set_style_pad_row(btns, 6, 0);
+        lv_obj_set_flex_flow(btns, LV_FLEX_FLOW_COLUMN);
+        lv_obj_clear_flag(btns, LV_OBJ_FLAG_SCROLLABLE);
+
+        if(e->is_default) {
+            make_label(btns, "DEFAULT", F.f_small, PK_TEAL, false);
+        } else {
+            make_btn(btns, "Set default", true, set_default_cb, e->name, true);
+        }
+        lv_obj_t *rm = make_btn(btns, "Remove", false, remove_cb, e->name, true);
+        if(e->is_default) disable_btn(rm);
+    }
+
+    lv_obj_t *footer = make_footer(F.root);
+    lv_obj_t *add = make_btn(footer, "Add flavor", true, add_picker_cb, NULL, false);
+    lv_obj_set_flex_grow(add, 1);
+    lv_obj_t *back = make_btn(footer, "Back", false, back_cb, NULL, false);
+    lv_obj_set_flex_grow(back, 1);
+}
+
+static void build_add(void) {
+    load_entries();
+    new_root();
+    make_label(F.root, "Add a flavor", F.f_title, PK_CREAM, false);
+    make_label(F.root,
+               "Fetches the signed flavor list from the mirror. The current default is kept.",
+               F.f_small, PK_DIM, true);
+    if(F.error[0]) make_label(F.root, F.error, F.f_small, 0xE06C75, true);
+
+    lv_obj_t *status = make_label(F.root, "", F.f_small, PK_TEAL, true);
+    F.list = lv_obj_create(F.root);
+    lv_obj_set_width(F.list, lv_pct(100));
+    lv_obj_set_height(F.list, 1);
+    lv_obj_set_flex_grow(F.list, 1);
+    lv_obj_set_style_bg_opa(F.list, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(F.list, 0, 0);
+    lv_obj_set_style_pad_all(F.list, 0, 0);
+    lv_obj_set_style_pad_row(F.list, clampi(F.gap, 10, 18), 0);
+    lv_obj_set_flex_flow(F.list, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_scroll_dir(F.list, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(F.list, LV_SCROLLBAR_MODE_AUTO);
+    add_back_footer(F.root);
+
+    F.n_avail = 0;
+    if(F.cfg.demo) {
+        const char *demo[] = {"arch", "debian", "alpine"};
+        for(size_t i = 0; i < sizeof(demo) / sizeof(demo[0]); i++) {
+            int installed = 0;
+            for(int j = 0; j < F.n_entries; j++)
+                if(!strcmp(F.entries[j].name, demo[i])) installed = 1;
+            if(!installed && F.n_avail < MAX_FLAVORS)
+                snprintf(F.avail[F.n_avail++], MAX_NAME, "%s", demo[i]);
+        }
+    } else if(!F.cfg.blueprint_base_url || !F.cfg.blueprint_pubkey) {
+        set_error("No blueprint source configured; connect to Wi-Fi and retry.");
+        lv_label_set_text(status, F.error);
+        lv_obj_set_style_text_color(status, lv_color_hex(0xE06C75), 0);
+        return;
+    } else {
+        lv_label_set_text(status, "Fetching flavor list…");
+        lv_refr_now(NULL);
+        char list[1024], err[256];
+        int n = bp_fetch_flavors(F.cfg.blueprint_base_url, F.cfg.blueprint_pubkey,
+                                 list, sizeof list, err, sizeof err);
+        if(n <= 0) {
+            set_error("Could not fetch the flavor list: %s", err);
+            lv_label_set_text(status, F.error);
+            lv_obj_set_style_text_color(status, lv_color_hex(0xE06C75), 0);
+            return;
+        }
+        char *p = list;
+        while(*p && F.n_avail < MAX_FLAVORS) {
+            char *nl = strchr(p, '\n');
+            if(nl) *nl = '\0';
+            int installed = 0;
+            for(int j = 0; j < F.n_entries; j++)
+                if(!strcmp(F.entries[j].name, p)) installed = 1;
+            if(*p && !installed) snprintf(F.avail[F.n_avail++], MAX_NAME, "%s", p);
+            if(!nl) break;
+            p = nl + 1;
+        }
+        lv_label_set_text(status, "Available flavors");
+    }
+
+    if(F.n_avail == 0) {
+        make_label(F.list, "Every available flavor is already installed.",
+                   F.f_body, PK_DIM, true);
+        return;
+    }
+    for(int i = 0; i < F.n_avail; i++) {
+        lv_obj_t *row = lv_obj_create(F.list);
+        lv_obj_set_width(row, lv_pct(100));
+        lv_obj_set_height(row, LV_SIZE_CONTENT);
+        lv_obj_set_style_bg_color(row, lv_color_hex(PK_PANEL), 0);
+        lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_color(row, lv_color_hex(PK_LINE), 0);
+        lv_obj_set_style_border_width(row, 1, 0);
+        lv_obj_set_style_radius(row, 14, 0);
+        lv_obj_set_style_pad_all(row, clampi(F.gap, 12, 18), 0);
+        lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(row, LV_FLEX_ALIGN_SPACE_BETWEEN,
+                              LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_clear_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+        make_label(row, F.avail[i], &pk_serif_30, PK_CREAM, false);
+        make_btn(row, "Add", true, add_flavor_cb, F.avail[i], true);
+    }
+}
+
+static void build_confirm(const char *name) {
+    new_root();
+    make_label(F.root, "Remove flavor", F.f_title, PK_CREAM, false);
+    char body[512];
+    snprintf(body, sizeof body,
+             "Remove '%s'? Its rootfs and first-boot setup state will be deleted. "
+             "The default flavor cannot be removed until another flavor is made default.",
+             name ? name : "");
+    make_label(F.root, body, F.f_body, PK_DIM, true);
+    if(F.error[0]) make_label(F.root, F.error, F.f_small, 0xE06C75, true);
+
+    lv_obj_t *footer = make_footer(F.root);
+    lv_obj_t *cancel = make_btn(footer, "Cancel", false, cancel_confirm_cb, NULL, false);
+    lv_obj_set_flex_grow(cancel, 1);
+    lv_obj_t *remove = make_btn(footer, "Remove", true, remove_flavor_cb, (void *)name, false);
+    lv_obj_set_flex_grow(remove, 1);
+    lv_obj_set_style_border_color(remove, lv_color_hex(0xE06C75), 0);
+}
+
+void prp_flavor_show(const prp_flavor_cfg_t *cfg) {
+    if(F.root || !cfg) return;
+    F.cfg = *cfg;
+    F.margin = clampi((F.cfg.screen_h / 36) * clampi(F.cfg.scale_pct, 50, 200) / 100, 12, 64);
+    F.gap = clampi((F.cfg.screen_h / 64) * clampi(F.cfg.scale_pct, 50, 200) / 100, 8, 32);
+    int large = (F.cfg.screen_h >= 1400 || F.cfg.screen_w >= 800 || F.cfg.scale_pct >= 125);
+    F.f_title = large ? &pk_serif_44 : &pk_serif_30;
+    F.f_body = large ? &pk_mono_26 : &pk_mono_20;
+    F.f_small = large ? &pk_mono_20 : &pk_mono_16;
+    F.error[0] = '\0';
+    build_list();
+}

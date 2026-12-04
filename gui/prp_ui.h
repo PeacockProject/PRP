@@ -29,6 +29,7 @@ typedef struct {
     const char *help_url;               // wiki recovery guide; shown as a QR code (NULL to omit)
     void (*on_install)(void);           // launch the install wizard; NULL hides the Install row
     void (*on_network)(void);           // open the Wi-Fi connect overlay; NULL hides the row
+    void (*on_flavors)(void);           // open the flavor manager; NULL hides the row
 } prp_ui_cfg_t;
 
 // Build the recovery screen (header + logo, buttons, log console, power-menu wiring).
@@ -40,5 +41,8 @@ void prp_ui_power_menu_show(void);
 // Append backend/command output into the on-screen log console.
 void prp_ui_log_append(const char *s, size_t n);
 void prp_ui_log_appendf(const char *fmt, ...);
+
+// Slide the body to the output page (e.g. after starting a background command).
+void prp_ui_show_log(void);
 
 #endif // PRP_UI_H

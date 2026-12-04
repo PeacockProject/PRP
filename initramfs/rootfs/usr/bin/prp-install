@@ -98,68 +98,16 @@ resolve_target() {
 	return 1
 }
 
-# Bake the peacock guest-glue into a flavor root: a "flavor-ready" unit/service
-# that touches /run/peacock/flavor-ready once the flavor finishes booting. The
-# base supervisor (peacock-init, PID 1) watches that file to tell "booted OK"
-# from "hung" (-> PRP recovery), so a flavor whose init we don't recognise here
-# will ALWAYS be declared hung after the 90s timeout. Init-aware: systemd
-# flavors (Arch/Debian/Fedora/openSUSE) get a oneshot unit; openrc
-# (Artix/Alpine/Gentoo) an init.d service; runit (Void) a supervised sv.
-# Mirrors the builder's rootfs.go peacock-flavor-ready so on-device installs +
-# images match. /run is bind-mounted into the flavor by peacock-init, so the
-# path is live.
-apply_flavor_glue() {
-	froot="$1"
-	# Check BOTH systemd paths — peacock-init's flavorInitProfile does, and a flavor that is
-	# systemd-shaped to the supervisor but not to us would silently get no ready signal.
-	if [ -e "$froot/usr/lib/systemd/systemd" ] || [ -e "$froot/lib/systemd/systemd" ]; then
-		log "flavor glue: systemd flavor-ready unit"
-		mkdir -p "$froot/etc/systemd/system/multi-user.target.wants"
-		cat > "$froot/etc/systemd/system/peacock-flavor-ready.service" <<'EOF'
-[Unit]
-Description=Signal the Peacock base that this flavor finished booting
-
-[Service]
-Type=oneshot
-RemainAfterExit=yes
-ExecStart=/bin/sh -c 'mkdir -p /run/peacock && : > /run/peacock/flavor-ready 2>/dev/null || true'
-
-[Install]
-WantedBy=multi-user.target
-EOF
-		ln -sf ../peacock-flavor-ready.service \
-			"$froot/etc/systemd/system/multi-user.target.wants/peacock-flavor-ready.service"
-	elif [ -e "$froot/sbin/openrc-run" ] || [ -e "$froot/usr/bin/openrc-run" ] || [ -e "$froot/sbin/openrc" ]; then
-		log "flavor glue: openrc flavor-ready service"
-		mkdir -p "$froot/etc/init.d" "$froot/etc/runlevels/default"
-		cat > "$froot/etc/init.d/peacock-flavor-ready" <<'EOF'
-#!/sbin/openrc-run
-description="Signal the Peacock base that this flavor finished booting"
-depend() { after *; }
-start() { mkdir -p /run/peacock; : > /run/peacock/flavor-ready 2>/dev/null || true; }
-EOF
-		chmod 755 "$froot/etc/init.d/peacock-flavor-ready"
-		ln -sf /etc/init.d/peacock-flavor-ready \
-			"$froot/etc/runlevels/default/peacock-flavor-ready"
-	elif [ -d "$froot/etc/runit" ] || [ -e "$froot/usr/bin/runsvdir" ] || [ -e "$froot/sbin/runit-init" ]; then
-		log "flavor glue: runit flavor-ready service"
-		mkdir -p "$froot/etc/sv/peacock-flavor-ready" "$froot/etc/runit/runsvdir/default"
-		# runit restarts any service whose run script exits, so signal once and then idle rather
-		# than churning. (`sleep infinity` isn't portable to busybox sleep — loop instead.)
-		cat > "$froot/etc/sv/peacock-flavor-ready/run" <<'EOF'
-#!/bin/sh
-exec 2>&1
-mkdir -p /run/peacock
-: > /run/peacock/flavor-ready 2>/dev/null || true
-while :; do sleep 3600; done
-EOF
-		chmod 755 "$froot/etc/sv/peacock-flavor-ready/run"
-		ln -sf /etc/sv/peacock-flavor-ready \
-			"$froot/etc/runit/runsvdir/default/peacock-flavor-ready"
-	else
-		log "WARN: flavor glue: no systemd/openrc/runit detected in $froot; flavor-ready signal NOT installed — the base will treat this flavor as hung after 90s and drop to recovery"
-	fi
-}
+# Flavor guest-glue (the "flavor-ready" unit/service that tells peacock-init a
+# flavor finished booting) lives in a shared library so prp-install and
+# prp-flavor cannot drift. The library logs through log() above, so its lines
+# still reach the GUI protocol.
+PRP_LIB_DIR="${PRP_LIB_DIR:-/usr/lib/prp}"
+if [ ! -r "$PRP_LIB_DIR/flavor-glue.sh" ]; then
+	fail "missing shared flavor glue: $PRP_LIB_DIR/flavor-glue.sh"
+fi
+# shellcheck source=/usr/lib/prp/flavor-glue.sh
+. "$PRP_LIB_DIR/flavor-glue.sh"
 
 # ---- 1. network ---------------------------------------------------------------
 step 1 "Checking network"
@@ -436,6 +384,14 @@ else
 	# Hand the genmirror blueprints base to the base so the first-boot OOBE knows where to fetch
 	# <base>/<flavor>/configure.toml (it appends the active flavor). No rebuild needed to retarget.
 	[ -f /etc/peacock/blueprints-base ] && cp /etc/peacock/blueprints-base "$TARGET_MNT/etc/peacock/blueprints-base" 2>/dev/null || true
+
+	# Trust anchor + repo config for the base. The OOBE verifies configure.toml and every step
+	# script against /etc/feather/genmirror.pub; without it the fetch fails signature verification
+	# and first-boot setup dead-ends. ftr-agent also needs feather.conf for later package installs.
+	# Both live on the PRP rootfs but are not owned by any base package, so copy them explicitly.
+	mkdir -p "$TARGET_MNT/etc/feather"
+	[ -f /etc/feather/genmirror.pub ] && cp /etc/feather/genmirror.pub "$TARGET_MNT/etc/feather/genmirror.pub" 2>/dev/null || true
+	[ -f /etc/feather/feather.conf ] && cp /etc/feather/feather.conf "$TARGET_MNT/etc/feather/feather.conf" 2>/dev/null || true
 
 	sync
 	# boot + root unmount and the loop detaches via the EXIT trap (cleanup).

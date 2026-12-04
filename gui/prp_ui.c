@@ -147,6 +147,10 @@ void prp_ui_log_appendf(const char *fmt, ...) {
     prp_ui_log_append(tmp, (size_t)n);
 }
 
+void prp_ui_show_log(void) {
+    if(g_tileview && g_tile_log) lv_obj_set_tile(g_tileview, g_tile_log, LV_ANIM_ON);
+}
+
 static void tile_changed_cb(lv_event_t *e) {
     lv_obj_t *tv = lv_event_get_target(e);
     bool on_log = (lv_tileview_get_tile_act(tv) == g_tile_log);
@@ -417,6 +421,8 @@ static void install_btn_cb(lv_event_t *e) { (void)e; if(g_cfg.on_install) g_cfg.
 
 static void network_btn_cb(lv_event_t *e) { (void)e; if(g_cfg.on_network) g_cfg.on_network(); }
 
+static void flavors_btn_cb(lv_event_t *e) { (void)e; if(g_cfg.on_flavors) g_cfg.on_flavors(); }
+
 static void splash_continue_cb(lv_event_t *e) {
     (void)e;
     if(!g_splash) return;
@@ -669,6 +675,13 @@ void prp_ui_build(const prp_ui_cfg_t *cfg) {
         make_action_row(list, gap, chip, LV_SYMBOL_WIFI, "Connect to Wi-Fi",
                         "Join a network for install or remote access", &pk_serif_30, font_hint, font_body,
                         network_btn_cb, NULL);
+    }
+
+    /* Flavor management: choose the boot default, add, or remove a distro. */
+    if(g_cfg.on_flavors) {
+        make_action_row(list, gap, chip, LV_SYMBOL_LIST, "Manage flavors",
+                        "Choose the default system, add or remove one", &pk_serif_30, font_hint, font_body,
+                        flavors_btn_cb, NULL);
     }
 
     /* Then: explain the situation + link to the recovery guide. */

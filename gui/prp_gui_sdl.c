@@ -21,6 +21,7 @@
 
 #include "lv_drivers/sdl/sdl.h"
 
+#include "prp_flavor_ui.h"
 #include "prp_ui.h"
 #include "prp_wizard.h"
 #include "prp_net_ui.h"
@@ -29,7 +30,9 @@ static volatile sig_atomic_t g_stop = 0;
 static int g_scale_pct = 100;
 
 static prp_wizard_cfg_t g_wiz;
+static prp_flavor_cfg_t g_flavor;
 static void launch_wizard(void) { prp_wizard_show(&g_wiz); }
+static void launch_flavors(void) { prp_flavor_show(&g_flavor); }
 static void launch_network(void) {
     prp_net_ui_show(SDL_HOR_RES, SDL_VER_RES, g_scale_pct, g_wiz.wifi_ssids);
 }
@@ -192,8 +195,16 @@ int main(int argc, char **argv) {
     /* Set PRP_BP_BASE + PRP_BP_PUBKEY to exercise the live flavor-index fetch in the sim. */
     g_wiz.blueprint_base_url = getenv("PRP_BP_BASE");
     g_wiz.blueprint_pubkey = getenv("PRP_BP_PUBKEY");
+    g_flavor.screen_w = SDL_HOR_RES;
+    g_flavor.screen_h = SDL_VER_RES;
+    g_flavor.scale_pct = g_scale_pct;
+    g_flavor.blueprint_base_url = g_wiz.blueprint_base_url;
+    g_flavor.blueprint_pubkey = g_wiz.blueprint_pubkey;
+    g_flavor.run_cmd = sim_run_cmd;
+    g_flavor.demo = 1;
     cfg.on_install = launch_wizard;
     cfg.on_network = launch_network;
+    cfg.on_flavors = launch_flavors;
     prp_ui_build(&cfg);
 
     while(!g_stop) {

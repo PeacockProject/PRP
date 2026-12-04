@@ -25,6 +25,7 @@
 #include "lv_drivers/indev/evdev.h"
 
 #include "prp_fbdev.h"
+#include "prp_flavor_ui.h"
 #include "prp_logo.h"
 #include "prp_ui.h"
 #include "prp_wizard.h"
@@ -56,7 +57,9 @@ static void prp_evdev_read_scaled(lv_indev_drv_t *drv, lv_indev_data_t *data) {
 }
 
 static prp_wizard_cfg_t g_wiz;
+static prp_flavor_cfg_t g_flavor;
 static void launch_wizard(void) { prp_wizard_show(&g_wiz); }
+static void launch_flavors(void) { prp_flavor_show(&g_flavor); }
 static void launch_network(void) {
     prp_net_ui_show((int)g_screen_w, (int)g_screen_h, g_scale_pct, NULL);
 }
@@ -734,8 +737,16 @@ int main(int argc, char **argv) {
             fclose(bf);
         }
     }
+    g_flavor.screen_w = (int)g_screen_w;
+    g_flavor.screen_h = (int)g_screen_h;
+    g_flavor.scale_pct = g_scale_pct;
+    g_flavor.blueprint_base_url = g_wiz.blueprint_base_url;
+    g_flavor.blueprint_pubkey = g_wiz.blueprint_pubkey;
+    g_flavor.run_cmd = start_cmd;
+    g_flavor.demo = 0;
     ui_cfg.on_install = launch_wizard;
     ui_cfg.on_network = launch_network;
+    ui_cfg.on_flavors = launch_flavors;
     prp_ui_build(&ui_cfg);
     // Force an initial full-screen redraw even if LVGL decides the invalid area is smaller.
     lv_obj_invalidate(lv_scr_act());

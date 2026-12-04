@@ -1,0 +1,365 @@
+#!/bin/sh
+# prp-flavor - manage the distro flavors installed under /flavors on an
+# installed PeacockOS base.
+#
+#   prp-flavor [--root PATH] list [--machine]
+#   prp-flavor [--root PATH] current
+#   prp-flavor [--root PATH] default <name>
+#   prp-flavor [--root PATH] add <name>
+#   prp-flavor [--root PATH] remove <name> [--new-default <name>]
+#
+# The default flavor is /etc/peacock/active-flavor on the installed base; the
+# same file peacock-init reads at boot. Adding a flavor lays down its signed
+# install blueprint under /flavors/<name> and preserves the existing default,
+# so adding never changes what boots next. Removing the default is refused
+# until another flavor is made default (or --new-default names one in the same
+# command), which keeps the base bootable.
+#
+# --root points at a staged/unmounted installed base (default /mnt/peacock_root)
+# and is what the host tests use. Without it, a missing mount is recovered with
+# prp-mount-peacock-subparts.
+
+set -u
+
+ROOT=${PRP_FLAVOR_ROOT:-/mnt/peacock_root}
+ROOT_EXPLICIT=0
+MACHINE=0
+NEW_DEFAULT=""
+ARCH="$(uname -m 2>/dev/null || echo aarch64)"
+case "$ARCH" in arm64) ARCH=aarch64 ;; esac
+
+usage() {
+	cat >&2 <<'EOF'
+usage: prp-flavor [--root PATH] list [--machine]
+       prp-flavor [--root PATH] current
+       prp-flavor [--root PATH] default <name>
+       prp-flavor [--root PATH] add <name>
+       prp-flavor [--root PATH] remove <name> [--new-default <name>]
+EOF
+}
+
+die() {
+	printf 'prp-flavor: %s\n' "$*" >&2
+	exit 1
+}
+
+say() {
+	printf '%s\n' "$*"
+}
+
+# Parse options anywhere so both `prp-flavor --root X remove Y` and
+# `prp-flavor remove --new-default X Y` work.
+CMD=""
+POS=""
+while [ $# -gt 0 ]; do
+	case "$1" in
+		--root)
+			[ $# -ge 2 ] || die "--root needs a path"
+			ROOT=$2 ROOT_EXPLICIT=1
+			shift 2
+			;;
+		--root=*)
+			ROOT=${1#*=} ROOT_EXPLICIT=1
+			shift
+			;;
+		--arch)
+			[ $# -ge 2 ] || die "--arch needs a value"
+			ARCH=$2
+			shift 2
+			;;
+		--machine)
+			MACHINE=1
+			shift
+			;;
+		--new-default)
+			[ $# -ge 2 ] || die "--new-default needs a flavor name"
+			NEW_DEFAULT=$2
+			shift 2
+			;;
+		--new-default=*)
+			NEW_DEFAULT=${1#*=}
+			shift
+			;;
+		--help|-h)
+			usage
+			exit 0
+			;;
+		--)
+			shift
+			break
+			;;
+		-*)
+			usage
+			die "unknown option: $1"
+			;;
+		*)
+			if [ -z "$CMD" ]; then
+				CMD=$1
+			elif [ -z "$POS" ]; then
+				POS=$1
+			else
+				usage
+				die "too many arguments: $1"
+			fi
+			shift
+			;;
+	esac
+done
+[ -n "$CMD" ] || { usage; exit 2; }
+
+# A flavor name is a single directory name, never a path.
+validate_name() {
+	case "$1" in
+		''|.|..|*[!A-Za-z0-9._-]*) die "invalid flavor name: '$1'" ;;
+	esac
+}
+
+# Make sure an installed base is visible. On device PRP auto-mounts the
+# subpartitions at boot; this fallback covers a manual invocation after they
+# were unmounted.
+ensure_root() {
+	if [ ! -d "$ROOT/flavors" ] && [ "$ROOT_EXPLICIT" = 0 ]; then
+		if command -v prp-mount-peacock-subparts >/dev/null 2>&1; then
+			prp-mount-peacock-subparts >/dev/null 2>&1 || true
+		fi
+	fi
+	[ -d "$ROOT/flavors" ] || die "no installed PeacockOS at $ROOT (run prp-mount-peacock-subparts)"
+}
+
+read_default_file() {
+	[ -f "$ROOT/etc/peacock/active-flavor" ] || return 0
+	tr -d '\r\n' < "$ROOT/etc/peacock/active-flavor" \
+		| sed 's/^[[:space:]]*//;s/[[:space:]]*$//'
+}
+
+count_flavors() {
+	n=0
+	for froot in "$ROOT/flavors"/*; do
+		[ -d "$froot" ] || continue
+		[ -L "$froot" ] && continue
+		n=$((n + 1))
+	done
+	printf '%s\n' "$n"
+}
+
+# The default is the active-flavor file. Older/odd installs may lack it; with
+# exactly one flavor, peacock-init treats that flavor as the default, so mirror
+# that here rather than showing no default at all.
+default_flavor() {
+	cur=$(read_default_file)
+	if [ -n "$cur" ]; then
+		printf '%s\n' "$cur"
+		return 0
+	fi
+	if [ "$(count_flavors)" = 1 ]; then
+		for froot in "$ROOT/flavors"/*; do
+			[ -d "$froot" ] && [ ! -L "$froot" ] || continue
+			printf '%s\n' "${froot##*/}"
+			return 0
+		done
+	fi
+	return 0
+}
+
+flavor_exists() {
+	[ -n "$1" ] && [ -d "$ROOT/flavors/$1" ] && [ ! -L "$ROOT/flavors/$1" ]
+}
+
+require_flavor() {
+	validate_name "$1"
+	flavor_exists "$1" || die "flavor '$1' is not installed"
+}
+
+write_default() {
+	mkdir -p "$ROOT/etc/peacock" || die "could not create $ROOT/etc/peacock"
+	tmp="$ROOT/etc/peacock/.active-flavor.$$"
+	printf '%s\n' "$1" > "$tmp" || { rm -f "$tmp"; die "could not write the default flavor"; }
+	mv "$tmp" "$ROOT/etc/peacock/active-flavor" \
+		|| { rm -f "$tmp"; die "could not update the default flavor"; }
+}
+
+# Before per-flavor OOBE state existed there was one global marker/answers file.
+# It belongs to whichever flavor was active when the base was upgraded. Consume
+# it here before a default change/add/remove so it can never be attributed to a
+# different flavor later. peacock-init performs the same migration at boot;
+# this covers changes made from PRP before that boot.
+consume_legacy_oobe() {
+	legacy="$ROOT/var/lib/peacock/oobe"
+	[ -e "$legacy/.done" ] || [ -e "$legacy/answers.toml" ] || return 0
+	cur=$(default_flavor)
+	[ -n "$cur" ] || return 0
+	mkdir -p "$legacy/$cur" 2>/dev/null || return 0
+	if [ -e "$legacy/.done" ]; then
+		if [ ! -e "$legacy/$cur/.done" ]; then
+			mv "$legacy/.done" "$legacy/$cur/.done" 2>/dev/null || true
+		fi
+		rm -f "$legacy/.done"
+	fi
+	if [ -e "$legacy/answers.toml" ]; then
+		if [ ! -e "$legacy/$cur/answers.toml" ]; then
+			mv "$legacy/answers.toml" "$legacy/$cur/answers.toml" 2>/dev/null || true
+		fi
+		rm -f "$legacy/answers.toml"
+	fi
+}
+
+oobe_configured() {
+	name=$1
+	[ -e "$ROOT/var/lib/peacock/oobe/$name/.done" ] && return 0
+	# Pre-per-flavor state, still on the base until peacock-init migrates it.
+	[ "$name" = "$(default_flavor)" ] && [ -e "$ROOT/var/lib/peacock/oobe/.done" ] && return 0
+	return 1
+}
+
+cmd_list() {
+	cur=$(default_flavor)
+	found=0
+	for froot in "$ROOT/flavors"/*; do
+		[ -d "$froot" ] || continue
+		[ -L "$froot" ] && continue
+		name=${froot##*/}
+		found=1
+		if [ "$name" = "$cur" ]; then status=default; else status=inactive; fi
+		if [ "$MACHINE" = 1 ]; then
+			if oobe_configured "$name"; then oobe=configured; else oobe=pending; fi
+			printf '%s\t%s\t%s\n' "$name" "$status" "$oobe"
+		elif [ "$status" = default ]; then
+			printf '* %s\n' "$name"
+		else
+			printf '  %s\n' "$name"
+		fi
+	done
+	if [ "$found" = 0 ] && [ "$MACHINE" = 0 ]; then
+		say "No flavors installed."
+	fi
+}
+
+cmd_current() {
+	cur=$(default_flavor)
+	[ -n "$cur" ] || die "no default flavor is set"
+	printf '%s\n' "$cur"
+}
+
+cmd_default() {
+	[ -n "$POS" ] || { usage; die "default needs a flavor name"; }
+	require_flavor "$POS"
+	consume_legacy_oobe
+	write_default "$POS"
+	say "default flavor: $POS"
+}
+
+cmd_add() {
+	[ -n "$POS" ] || { usage; die "add needs a flavor name"; }
+	validate_name "$POS"
+	flavor_exists "$POS" && die "flavor '$POS' is already installed"
+	oobe="$ROOT/sbin/peacock-oobe"
+	[ -x "$oobe" ] || die "the installed base has no peacock-oobe ($oobe)"
+
+	bp_base=""
+	if [ -f "$ROOT/etc/peacock/blueprints-base" ]; then
+		bp_base=$(head -n 1 "$ROOT/etc/peacock/blueprints-base" 2>/dev/null || true)
+	fi
+	if [ -z "$bp_base" ] && [ -f /etc/peacock/blueprints-base ]; then
+		bp_base=$(head -n 1 /etc/peacock/blueprints-base 2>/dev/null || true)
+	fi
+	[ -n "$bp_base" ] || bp_base="https://genmirror.peacockos.org/blueprints/edge"
+	bp_base=${bp_base%/}
+
+	pubkey=""
+	for p in /etc/feather/genmirror.pub "$ROOT/etc/feather/genmirror.pub"; do
+		if [ -f "$p" ]; then pubkey=$p; break; fi
+	done
+	[ -n "$pubkey" ] || die "missing genmirror trust anchor (genmirror.pub)"
+
+	old_default=$(default_flavor)
+	consume_legacy_oobe
+
+	froot="$ROOT/flavors/$POS"
+	work="$ROOT/var/tmp/prp-flavor-add.$$"
+	mkdir -p "$work" || die "could not create $work"
+	ok=0
+	cleanup() {
+		if [ "$ok" != 1 ]; then
+			# Never leave a partial flavor as the boot default, and do not
+			# leave a half-extracted root that blocks a retry.
+			if [ -n "$old_default" ]; then
+				cur=$(read_default_file)
+				[ "$cur" = "$old_default" ] || write_default "$old_default" >/dev/null 2>&1 || true
+			else
+				cur=$(read_default_file)
+				[ "$cur" = "$POS" ] && rm -f "$ROOT/etc/peacock/active-flavor"
+			fi
+			rm -rf "$froot" "$ROOT/var/lib/peacock/oobe/$POS"
+		fi
+		rm -rf "$work"
+	}
+	trap cleanup EXIT
+
+	say "adding flavor '$POS'..."
+	# Run the installed base's own OOBE applier (same arch), pointed at the
+	# mounted base root. The signed install blueprint lays down the distro
+	# rootfs under /flavors/<name>; extract-base.sh writes active-flavor, so
+	# restore the previous default below when there was one.
+	BP_WORK="$work" "$oobe" --apply --kind install \
+		--base "$bp_base/$POS" --pubkey "$pubkey" --root "$ROOT" \
+		--set "flavor=$POS" --set "arch=$ARCH" --set "target=$ROOT" \
+		|| die "flavor install failed for '$POS'"
+	[ -d "$froot" ] || die "installer succeeded but $froot is missing"
+
+	# shellcheck source=/usr/lib/prp/flavor-glue.sh
+	. "${PRP_LIB_DIR:-/usr/lib/prp}/flavor-glue.sh"
+	apply_flavor_glue "$froot"
+
+	if [ -n "$old_default" ]; then
+		write_default "$old_default"
+		say "kept default flavor: $old_default"
+	else
+		cur=$(read_default_file)
+		[ -n "$cur" ] || write_default "$POS"
+		say "default flavor: $POS"
+	fi
+	ok=1
+	say "flavor '$POS' installed"
+}
+
+cmd_remove() {
+	[ -n "$POS" ] || { usage; die "remove needs a flavor name"; }
+	require_flavor "$POS"
+	[ -z "$NEW_DEFAULT" ] || validate_name "$NEW_DEFAULT"
+
+	cur=$(default_flavor)
+	if [ "$POS" = "$cur" ]; then
+		if [ -z "$NEW_DEFAULT" ]; then
+			die "refusing to remove the default flavor '$POS'; set another default first (prp-flavor default <name>)"
+		fi
+		[ "$NEW_DEFAULT" != "$POS" ] || die "the new default must be a different flavor"
+		flavor_exists "$NEW_DEFAULT" || die "new default '$NEW_DEFAULT' is not installed"
+	elif [ -n "$NEW_DEFAULT" ]; then
+		die "--new-default is only valid when removing the default flavor"
+	fi
+
+	[ "$(count_flavors)" -gt 1 ] || die "cannot remove the last installed flavor"
+
+	# Attribute any pre-per-flavor state to the current default before it is
+	# deleted; removing its per-flavor dir then consumes it with the flavor.
+	consume_legacy_oobe
+
+	rm -rf "$ROOT/flavors/$POS" || die "could not remove /flavors/$POS"
+	rm -rf "$ROOT/var/lib/peacock/oobe/$POS"
+	if [ -n "$NEW_DEFAULT" ]; then
+		write_default "$NEW_DEFAULT"
+		say "default flavor: $NEW_DEFAULT"
+	fi
+	say "removed flavor '$POS'"
+}
+
+ensure_root
+
+case "$CMD" in
+	list)    cmd_list ;;
+	current) cmd_current ;;
+	default) cmd_default ;;
+	add)     cmd_add ;;
+	remove)  cmd_remove ;;
+	*)       usage; die "unknown command: $CMD" ;;
+esac

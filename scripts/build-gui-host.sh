@@ -67,6 +67,8 @@ if [[ -f "$OUT_BIN" \
   && "$OUT_BIN" -nt "$PRP_ROOT/gui/prp_gui_sdl.c" \
   && "$OUT_BIN" -nt "$PRP_ROOT/gui/prp_ui.c" \
   && "$OUT_BIN" -nt "$PRP_ROOT/gui/prp_ui.h" \
+  && "$OUT_BIN" -nt "$PRP_ROOT/gui/prp_flavor_ui.c" \
+  && "$OUT_BIN" -nt "$PRP_ROOT/gui/prp_flavor_ui.h" \
   && "$OUT_BIN" -nt "$PRP_ROOT/gui/prp_wizard.c" \
   && "$OUT_BIN" -nt "$PRP_ROOT/gui/prp_wizard.h" \
   && "$OUT_BIN" -nt "$PRP_ROOT/gui/prp_net_ui.c" \
@@ -134,6 +136,7 @@ SRCS=(
   "$PRP_ROOT/gui/fonts/pk_mono_20.c"
   "$PRP_ROOT/gui/fonts/pk_mono_26.c"
   "$PRP_ROOT/gui/prp_ui.c"
+  "$PRP_ROOT/gui/prp_flavor_ui.c"
   # The blueprint engine: the wizard fetches its flavor list from the genmirror blueprint index
   # (bp_fetch_flavors), so the host sim needs these too or it fails to link. Mirrors build-gui.sh.
   "$PRP_ROOT/gui/blueprint.c"
