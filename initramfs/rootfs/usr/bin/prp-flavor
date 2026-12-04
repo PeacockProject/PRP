@@ -114,6 +114,14 @@ validate_name() {
 	esac
 }
 
+# The blueprint index documents `name` as the display name and the canonical
+# id/directory as slug(name) = tr 'A-Z ' 'a-z-'. The GUI passes the display
+# name ("Alpine"), so canonicalise before touching URLs or /flavors paths;
+# otherwise the mirror's case-sensitive path 404s.
+slug_name() {
+	printf '%s' "$1" | tr 'A-Z ' 'a-z-'
+}
+
 # Make sure an installed base is visible. On device PRP auto-mounts the
 # subpartitions at boot; this fallback covers a manual invocation after they
 # were unmounted.
@@ -242,16 +250,18 @@ cmd_current() {
 
 cmd_default() {
 	[ -n "$POS" ] || { usage; die "default needs a flavor name"; }
-	require_flavor "$POS"
+	name=$(slug_name "$POS")
+	require_flavor "$name"
 	consume_legacy_oobe
-	write_default "$POS"
-	say "default flavor: $POS"
+	write_default "$name"
+	say "default flavor: $name"
 }
 
 cmd_add() {
 	[ -n "$POS" ] || { usage; die "add needs a flavor name"; }
-	validate_name "$POS"
-	flavor_exists "$POS" && die "flavor '$POS' is already installed"
+	name=$(slug_name "$POS")
+	validate_name "$name"
+	flavor_exists "$name" && die "flavor '$name' is already installed"
 	oobe="$ROOT/sbin/peacock-oobe"
 	[ -x "$oobe" ] || die "the installed base has no peacock-oobe ($oobe)"
 
@@ -274,7 +284,7 @@ cmd_add() {
 	old_default=$(default_flavor)
 	consume_legacy_oobe
 
-	froot="$ROOT/flavors/$POS"
+	froot="$ROOT/flavors/$name"
 	work="$ROOT/var/tmp/prp-flavor-add.$$"
 	mkdir -p "$work" || die "could not create $work"
 	ok=0
@@ -287,23 +297,23 @@ cmd_add() {
 				[ "$cur" = "$old_default" ] || write_default "$old_default" >/dev/null 2>&1 || true
 			else
 				cur=$(read_default_file)
-				[ "$cur" = "$POS" ] && rm -f "$ROOT/etc/peacock/active-flavor"
+				[ "$cur" = "$name" ] && rm -f "$ROOT/etc/peacock/active-flavor"
 			fi
-			rm -rf "$froot" "$ROOT/var/lib/peacock/oobe/$POS"
+			rm -rf "$froot" "$ROOT/var/lib/peacock/oobe/$name"
 		fi
 		rm -rf "$work"
 	}
 	trap cleanup EXIT
 
-	say "adding flavor '$POS'..."
+	say "adding flavor '$name'..."
 	# Run the installed base's own OOBE applier (same arch), pointed at the
 	# mounted base root. The signed install blueprint lays down the distro
 	# rootfs under /flavors/<name>; extract-base.sh writes active-flavor, so
 	# restore the previous default below when there was one.
 	BP_WORK="$work" "$oobe" --apply --kind install \
-		--base "$bp_base/$POS" --pubkey "$pubkey" --root "$ROOT" \
-		--set "flavor=$POS" --set "arch=$ARCH" --set "target=$ROOT" \
-		|| die "flavor install failed for '$POS'"
+		--base "$bp_base/$name" --pubkey "$pubkey" --root "$ROOT" \
+		--set "flavor=$name" --set "arch=$ARCH" --set "target=$ROOT" \
+		|| die "flavor install failed for '$name'"
 	[ -d "$froot" ] || die "installer succeeded but $froot is missing"
 
 	# shellcheck source=/usr/lib/prp/flavor-glue.sh
@@ -315,24 +325,28 @@ cmd_add() {
 		say "kept default flavor: $old_default"
 	else
 		cur=$(read_default_file)
-		[ -n "$cur" ] || write_default "$POS"
-		say "default flavor: $POS"
+		[ -n "$cur" ] || write_default "$name"
+		say "default flavor: $name"
 	fi
 	ok=1
-	say "flavor '$POS' installed"
+	say "flavor '$name' installed"
 }
 
 cmd_remove() {
 	[ -n "$POS" ] || { usage; die "remove needs a flavor name"; }
-	require_flavor "$POS"
-	[ -z "$NEW_DEFAULT" ] || validate_name "$NEW_DEFAULT"
+	name=$(slug_name "$POS")
+	require_flavor "$name"
+	if [ -n "$NEW_DEFAULT" ]; then
+		NEW_DEFAULT=$(slug_name "$NEW_DEFAULT")
+		validate_name "$NEW_DEFAULT"
+	fi
 
 	cur=$(default_flavor)
-	if [ "$POS" = "$cur" ]; then
+	if [ "$name" = "$cur" ]; then
 		if [ -z "$NEW_DEFAULT" ]; then
-			die "refusing to remove the default flavor '$POS'; set another default first (prp-flavor default <name>)"
+			die "refusing to remove the default flavor '$name'; set another default first (prp-flavor default <name>)"
 		fi
-		[ "$NEW_DEFAULT" != "$POS" ] || die "the new default must be a different flavor"
+		[ "$NEW_DEFAULT" != "$name" ] || die "the new default must be a different flavor"
 		flavor_exists "$NEW_DEFAULT" || die "new default '$NEW_DEFAULT' is not installed"
 	elif [ -n "$NEW_DEFAULT" ]; then
 		die "--new-default is only valid when removing the default flavor"
@@ -344,13 +358,13 @@ cmd_remove() {
 	# deleted; removing its per-flavor dir then consumes it with the flavor.
 	consume_legacy_oobe
 
-	rm -rf "$ROOT/flavors/$POS" || die "could not remove /flavors/$POS"
-	rm -rf "$ROOT/var/lib/peacock/oobe/$POS"
+	rm -rf "$ROOT/flavors/$name" || die "could not remove /flavors/$name"
+	rm -rf "$ROOT/var/lib/peacock/oobe/$name"
 	if [ -n "$NEW_DEFAULT" ]; then
 		write_default "$NEW_DEFAULT"
 		say "default flavor: $NEW_DEFAULT"
 	fi
-	say "removed flavor '$POS'"
+	say "removed flavor '$name'"
 }
 
 ensure_root

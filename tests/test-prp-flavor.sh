@@ -117,6 +117,23 @@ make_root "$ROOT2"
 "$BIN" --root "$ROOT2" add alpine >/dev/null
 expect_eq "add with no default sets one" "alpine" "$(cat "$ROOT2/etc/peacock/active-flavor")"
 
+# ---- blueprint display names are slugged to canonical ids ------------------
+ROOT2B="$TMP/root2b"
+make_root "$ROOT2B"
+mkdir -p "$ROOT2B/flavors/arch/usr/lib/systemd"
+: > "$ROOT2B/flavors/arch/usr/lib/systemd/systemd"
+printf 'arch\n' > "$ROOT2B/etc/peacock/active-flavor"
+"$BIN" --root "$ROOT2B" add Alpine >/dev/null
+[ -d "$ROOT2B/flavors/alpine" ] && ok || bad "display-name add did not slug to alpine"
+[ ! -e "$ROOT2B/flavors/Alpine" ] && ok || bad "display-name add created a mixed-case root"
+expect_eq "slugged add keeps the default" "arch" "$(cat "$ROOT2B/etc/peacock/active-flavor")"
+"$BIN" --root "$ROOT2B" default Alpine >/dev/null
+expect_eq "slugged default" "alpine" "$(cat "$ROOT2B/etc/peacock/active-flavor")"
+expect_fail "slugged remove refuses the default" "$BIN" --root "$ROOT2B" remove Alpine
+"$BIN" --root "$ROOT2B" remove --new-default arch Alpine >/dev/null
+[ ! -e "$ROOT2B/flavors/alpine" ] && ok || bad "slugged remove left the flavor root"
+expect_eq "slugged remove --new-default" "arch" "$(cat "$ROOT2B/etc/peacock/active-flavor")"
+
 # ---- failed add: restore the default and remove the partial root ------------
 ROOT3="$TMP/root3"
 make_root "$ROOT3"

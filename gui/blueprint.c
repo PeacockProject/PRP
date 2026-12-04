@@ -476,18 +476,29 @@ int bp_fetch_flavors(const char *base_url, const char *pubkey_path, char *out, s
 		for (int i = 0; i < n; i++) {
 			toml_table_t *t = toml_table_at(arr, i);
 			if (!t) continue;
-			char *nm = tstr(t, "name");
-			if (!nm) nm = tstr(t, "id");
-			if (!nm) continue;
-			size_t nl = strlen(nm);
+			/* `id` is the canonical directory/URL name. `name` is display text
+			 * ("Alpine") and must never reach a path: the mirror is
+			 * case-sensitive, so /blueprints/edge/Alpine 404s. Older indexes may
+			 * omit `id`; slug the display name the same way prp-flavor does
+			 * (tr 'A-Z ' 'a-z-'). */
+			char *id = tstr(t, "id");
+			if (!id) {
+				id = tstr(t, "name");
+				if (!id) continue;
+				for (char *p = id; *p; p++) {
+					if (*p >= 'A' && *p <= 'Z') *p = (char)(*p - 'A' + 'a');
+					else if (*p == ' ') *p = '-';
+				}
+			}
+			size_t nl = strlen(id);
 			if (len + nl + 2 < outcap) {
 				if (len) out[len++] = '\n';
-				memcpy(out + len, nm, nl);
+				memcpy(out + len, id, nl);
 				len += nl;
 				out[len] = '\0';
 				count++;
 			}
-			free(nm);
+			free(id);
 		}
 	}
 	toml_free(root);
