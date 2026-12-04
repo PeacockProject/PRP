@@ -78,7 +78,7 @@ prp_fw_gpt_dev() {
   done
 
   sfd="$(prp_fw_find_sfdisk)" || return 1
-  for disk in /dev/mmcblk0 /dev/sda /dev/mmcblk1; do
+  for disk in /dev/mmcblk0 /dev/mmcblk1 /dev/mmcblk2 /dev/sda /dev/sdb; do
     [ -b "$disk" ] || continue
     node="$("$sfd" -d "$disk" 2>/dev/null | $BB awk -v w="$want" '
       $0 ~ "name=\"" w "\"" { print $1; exit }

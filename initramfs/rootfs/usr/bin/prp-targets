@@ -67,13 +67,9 @@ list_disk() {
 	done
 }
 
-# internal eMMC
-[ -b /dev/mmcblk0 ] && list_disk /dev/mmcblk0 ""
-# sdcard / external (SD = mmcblk1+, USB = sd*)
-for sys in /sys/block/mmcblk[1-9]* /sys/block/sd[a-z]; do
-	[ -d "$sys" ] || continue
-	base="${sys##*/}"
-	for cand in "/dev/$base" "/dev/block/$base"; do
-		[ -b "$cand" ] && { list_disk "$cand" "sdcard"; break; }
-	done
+# Every whole disk once: the MMC index is not stable across boots, so never
+# assume mmcblk0 is the internal eMMC. list_disk filters by GPT name/size.
+for d in /dev/mmcblk0 /dev/mmcblk1 /dev/mmcblk2 /dev/sda /dev/sdb; do
+	[ -b "$d" ] || continue
+	list_disk "$d" ""
 done

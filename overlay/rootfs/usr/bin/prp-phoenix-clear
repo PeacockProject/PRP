@@ -16,7 +16,7 @@ find_part_by_name() {
     done
 
     for name in "$@"; do
-        for uevent in /sys/class/block/mmcblk0p*/uevent /sys/class/block/sd*/uevent /sys/class/block/sda*/uevent; do
+        for uevent in /sys/class/block/mmcblk*p*/uevent /sys/class/block/sd*/uevent; do
             [ -f "$uevent" ] || continue
             partname=$($BB sed -n 's/^PARTNAME=//p' "$uevent" 2>/dev/null | $BB head -n1)
             [ "$partname" = "$name" ] || continue

@@ -44,6 +44,13 @@ case "$FLASH_METHOD" in
       "${FASTBOOT_CMD[@]}" getvar "$key" 2>&1 || true
     }
     "${FASTBOOT_CMD[@]}" devices
+    if [[ -n "${FASTBOOT_REQUIRE_PRODUCT:-}" ]]; then
+      PRODUCT_OUT="$(fastboot_getvar product)"
+      if ! grep -qi "product:[[:space:]]*${FASTBOOT_REQUIRE_PRODUCT}" <<<"$PRODUCT_OUT"; then
+        echo "$PRODUCT_OUT" >&2
+        die "fastboot product is not ${FASTBOOT_REQUIRE_PRODUCT}; boot MinKernel first (fastboot boot mk-<device>-boot.img)"
+      fi
+    fi
     if [[ "${FASTBOOT_AB_LK2ND_SPLIT_BOOT:-0}" == "1" ]]; then
       BOOT_PART="${FASTBOOT_BOOT_PARTITION:-boot}"
       LK2ND_PART="${FASTBOOT_LK2ND_PARTITION:-lk2nd}"

@@ -181,8 +181,8 @@ pmsg_mark() {
 find_debug_dev() {
   local d=""
   for d in \
-    /dev/block/mmcblk0p53 \
-    /dev/mmcblk0p53 \
+    /dev/block/mmcblk*p53 \
+    /dev/mmcblk*p53 \
     /dev/block/platform/*/by-name/logfs \
     /dev/block/platform/*/by-name/LOGFS \
     /dev/block/by-name/logfs \
@@ -272,14 +272,14 @@ debug_snapshot() {
     $BB cat /proc/partitions 2>/dev/null || true
     echo
     echo "[mmcblk nodes]"
-    $BB ls -la /dev/mmcblk0* /dev/block/mmcblk0* 2>/dev/null || true
+    $BB ls -la /dev/mmcblk* /dev/block/mmcblk* 2>/dev/null || true
     echo
     echo "[dev tree]"
     $BB ls -la /dev 2>/dev/null || true
     $BB find /dev -maxdepth 4 -mindepth 1 -print 2>/dev/null | $BB sort 2>/dev/null || true
     echo
     echo "[blkid]"
-    for b in /dev/mmcblk0p* /dev/block/mmcblk0p*; do
+    for b in /dev/mmcblk*p* /dev/block/mmcblk*p*; do
       [ -b "$b" ] || continue
       $BB blkid "$b" 2>/dev/null || true
     done
@@ -537,7 +537,7 @@ find_prp_rootfs_dev() {
   local real=""
 
   # Helpful debug: identify which mmcblk0pX is PARTNAME=HIDDEN.
-  for uevent in /sys/class/block/mmcblk0p*/uevent; do
+  for uevent in /sys/class/block/mmcblk*p*/uevent; do
     [ -r "$uevent" ] || continue
     if $BB grep -q '^PARTNAME=HIDDEN$' "$uevent" 2>/dev/null; then
       hidden_dev="/dev/$(basename "$(dirname "$uevent")")"
@@ -545,7 +545,7 @@ find_prp_rootfs_dev() {
     fi
   done
 
-  for dev in $ROOTFS_DEV_HINT /dev/mmcblk0p* /dev/block/mmcblk0p* /dev/block/by-name/* /dev/block/bootdevice/by-name/*; do
+  for dev in $ROOTFS_DEV_HINT /dev/mmcblk*p* /dev/block/mmcblk*p* /dev/block/by-name/* /dev/block/bootdevice/by-name/*; do
     [ -b "$dev" ] || continue
     real="$($BB readlink -f "$dev" 2>/dev/null || echo "$dev")"
     case " $seen " in
@@ -569,7 +569,7 @@ find_prp_rootfs_dev() {
   local probe_mnt="/mnt/prp_rootfs_probe"
   seen=""
   mkdir -p "$probe_mnt"
-  for probe_dev in $ROOTFS_DEV_HINT /dev/mmcblk0p* /dev/block/mmcblk0p* /dev/block/by-name/* /dev/block/bootdevice/by-name/*; do
+  for probe_dev in $ROOTFS_DEV_HINT /dev/mmcblk*p* /dev/block/mmcblk*p* /dev/block/by-name/* /dev/block/bootdevice/by-name/*; do
     [ -b "$probe_dev" ] || continue
     real="$($BB readlink -f "$probe_dev" 2>/dev/null || echo "$probe_dev")"
     case " $seen " in
@@ -607,10 +607,10 @@ find_prp_rootfs_dev() {
       echo "date=$($BB date -u 2>/dev/null || echo unknown)"
       echo
       echo "[dev nodes]"
-      $BB ls -la /dev/mmcblk0p* /dev/block/mmcblk0p* /dev/block/by-name/* /dev/block/bootdevice/by-name/* 2>/dev/null || true
+      $BB ls -la /dev/mmcblk*p* /dev/block/mmcblk*p* /dev/block/by-name/* /dev/block/bootdevice/by-name/* 2>/dev/null || true
       echo
       echo "[uevent]"
-      for uevent in /sys/class/block/mmcblk0p*/uevent; do
+      for uevent in /sys/class/block/mmcblk*p*/uevent; do
         [ -r "$uevent" ] || continue
         echo "--- $uevent ---"
         $BB sed -n '1,40p' "$uevent" 2>/dev/null || true
@@ -618,7 +618,7 @@ find_prp_rootfs_dev() {
       echo
       echo "[labels]"
       seen=""
-      for dev in /dev/mmcblk0p* /dev/block/mmcblk0p* /dev/block/by-name/* /dev/block/bootdevice/by-name/*; do
+      for dev in /dev/mmcblk*p* /dev/block/mmcblk*p* /dev/block/by-name/* /dev/block/bootdevice/by-name/*; do
         [ -b "$dev" ] || continue
         real="$($BB readlink -f "$dev" 2>/dev/null || echo "$dev")"
         case " $seen " in

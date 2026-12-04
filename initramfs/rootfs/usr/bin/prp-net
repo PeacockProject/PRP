@@ -139,7 +139,7 @@ fallback_mac() {
 		seed=$(tr -d '\000' <"$WIFI_MAC_SEED" 2>/dev/null)
 	fi
 	if [ -z "$seed" ]; then
-		for s in /sys/block/mmcblk0/device/cid /sys/firmware/devicetree/base/serial-number; do
+		for s in /sys/block/mmcblk*/device/cid /sys/firmware/devicetree/base/serial-number; do
 			[ -r "$s" ] || continue
 			seed=$(tr -d '\000' <"$s" 2>/dev/null)
 			[ -n "$seed" ] && break

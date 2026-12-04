@@ -183,11 +183,10 @@ if /sbin/busybox --list 2>/dev/null | /sbin/busybox grep -qx lsblk; then
   exec /sbin/busybox lsblk "$@"
 fi
 printf '%-14s %-12s %-8s %s\n' NAME TYPE SIZE_MiB LABEL
-for u in /sys/class/block/mmcblk0* /sys/class/block/loop* /sys/class/block/sd*; do
+for u in /sys/class/block/mmcblk* /sys/class/block/loop* /sys/class/block/sd*; do
   [ -e "$u" ] || continue
   n="${u##*/}"
-  [ "$n" = "mmcblk0boot0" ] && continue
-  [ "$n" = "mmcblk0boot1" ] && continue
+  case "$n" in mmcblk*boot*) continue ;; esac
   szs="$(cat "$u/size" 2>/dev/null || echo 0)"
   t="disk"
   case "$n" in

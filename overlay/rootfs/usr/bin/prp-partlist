@@ -2,7 +2,7 @@
 set -eu
 
 echo "PRP partition list:"
-for u in /sys/class/block/mmcblk0p*/uevent; do
+for u in /sys/class/block/mmcblk*p*/uevent /sys/class/block/sd*/uevent; do
   [ -r "$u" ] || continue
   dev="/dev/block/$(basename "$(dirname "$u")")"
   partname="$(grep -m1 '^PARTNAME=' "$u" 2>/dev/null | cut -d= -f2- || true)"

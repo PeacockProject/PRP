@@ -37,7 +37,7 @@ find_best_gpt_container_dev() {
   local sz=""
   local best=""
   local best_sz=0
-  for d in /dev/mmcblk0p* /dev/block/mmcblk0p*; do
+  for d in /dev/mmcblk*p* /dev/block/mmcblk*p* /dev/sd*; do
     is_peacock_container_dev "$d" || continue
     sz="$($BB cat "/sys/class/block/${d##*/}/size" 2>/dev/null || true)"
     case "$sz" in
@@ -91,7 +91,7 @@ resolve_userdata_dev() {
     fi
   done
 
-  for uevent in /sys/class/block/mmcblk0p*/uevent; do
+  for uevent in /sys/class/block/mmcblk*p*/uevent /sys/class/block/sd*/uevent; do
     [ -r "$uevent" ] || continue
     if $BB grep -qi '^PARTNAME=userdata$' "$uevent" 2>/dev/null; then
       node="$(basename "$(dirname "$uevent")")"
@@ -309,7 +309,7 @@ mount_subparts() {
   echo "losetup_sizelimit=$losetup_has_sizelimit total_sectors=${total_sectors:-unknown}" >> "$logf"
   if [ ! -b "$userdata_dev" ]; then
     echo "userdata block device missing" >> "$logf"
-    $BB ls -la /dev/mmcblk0p* /dev/block/mmcblk0p* >> "$logf" 2>&1 || true
+    $BB ls -la /dev/mmcblk*p* /dev/block/mmcblk*p* >> "$logf" 2>&1 || true
     log "userdata device not found: ${userdata_dev:-none}"
     return 1
   fi
