@@ -119,7 +119,7 @@ feather_busybox() {
     if [[ -x "$peacock" ]]; then
       echo "initramfs: building feather busybox for $TARGET_ARCH..." >&2
       PEACOCK_PORTS_DIR="${PEACOCK_PORTS_DIR:-$(cd "$PRP_ROOT/.." && pwd)/peacock-ports}" \
-        "$peacock" build-packages --arch "$TARGET_ARCH" -p busybox >&2 2>&1 || true
+        "$peacock" build-packages --sandbox --arch "$TARGET_ARCH" -p busybox >&2 2>&1 || true
       fea="$(ls -1 "$store"/busybox-*-"$TARGET_ARCH".feather 2>/dev/null | head -1 || true)"
     fi
   fi

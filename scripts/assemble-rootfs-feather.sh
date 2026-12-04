@@ -74,7 +74,9 @@ for p in "${SHARED_PORTS[@]}"; do
     echo "assemble: WARN port '$p' not found, skipping" >&2
   fi
 done
-"$PEACOCK" build-packages --arch "$ARCH" "${build_list[@]}"
+# Always build in the unprivileged bwrap sandbox: the legacy Arch chroot is
+# gone, and the sandbox is the only supported package build environment.
+"$PEACOCK" build-packages --sandbox --arch "$ARCH" "${build_list[@]}"
 
 echo "assemble: collecting shared .feathers …"
 for p in "${SHARED_PORTS[@]}"; do

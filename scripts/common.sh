@@ -66,6 +66,9 @@ load_config() {
   FASTBOOT_PREFIX="${FASTBOOT_PREFIX:-fastboot}"
   FASTBOOT_PARTITIONS="${FASTBOOT_PARTITIONS:-boot}"
   FASTBOOT_SET_ACTIVE="${FASTBOOT_SET_ACTIVE:-}"
+  # Optional: refuse to flash unless `fastboot getvar product` matches (e.g.
+  # daisy must be in MinKernel's fastboot, not stock ABL, for "recovery").
+  FASTBOOT_REQUIRE_PRODUCT="${FASTBOOT_REQUIRE_PRODUCT:-}"
   IS_MSM="${IS_MSM:-0}"
   IS_MSM_FB_REFRESHER="${IS_MSM_FB_REFRESHER:-0}"
   IS_MSM_LK2ND_SPLIT_BOOT="${IS_MSM_LK2ND_SPLIT_BOOT:-0}"
@@ -306,22 +309,30 @@ resolve_kernel_image() {
 
   # Fallback: extract the kernel image from the cached .feather package
   # (kernels are feather-built now; the older candidates only knew .pkg.tar.gz).
+  # Several versions can coexist in the store; pick the newest, not the first
+  # glob match (e.g. r0 sorts before r1 and would silently boot a stale kernel).
+  local feather_best="" fc
   shopt -s nullglob
   for c in "$HOME"/.local/var/peacock/packages/*/"${kernel_pkg}"-[0-9]*.feather; do
     [[ -f "$c" ]] || continue
-    local exdir="${TMPDIR:-/tmp}/prp-kernel-${kernel_pkg}"
-    rm -rf "$exdir"; mkdir -p "$exdir"
-    tar -xzf "$c" -C "$exdir" 2>/dev/null || continue
-    for k in "$exdir/files/boot/zImage" "$exdir/files/boot/Image.gz" \
-             "$exdir/files/boot/zImage-prp"; do
-      if [[ -f "$k" ]]; then
-        shopt -u nullglob
-        echo "$k"
-        return 0
-      fi
-    done
+    if [[ -z "$feather_best" || "$c" -nt "$feather_best" ]]; then
+      feather_best="$c"
+    fi
   done
   shopt -u nullglob
+  if [[ -n "$feather_best" ]]; then
+    local exdir="${TMPDIR:-/tmp}/prp-kernel-${kernel_pkg}"
+    rm -rf "$exdir"; mkdir -p "$exdir"
+    if tar -xzf "$feather_best" -C "$exdir" 2>/dev/null; then
+      for k in "$exdir/files/boot/zImage" "$exdir/files/boot/Image.gz" \
+               "$exdir/files/boot/zImage-prp"; do
+        if [[ -f "$k" ]]; then
+          echo "$k"
+          return 0
+        fi
+      done
+    fi
+  fi
 
   die "could not resolve kernel image for package ${kernel_pkg}; set KERNEL_IMAGE in config or build ${kernel_pkg}"
 }
