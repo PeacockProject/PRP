@@ -13,6 +13,7 @@
 #
 # Choices come from flags (mirroring the desktop builder):
 #   --flavor --desktop --dm --user --pass --host --disk
+#   --ntp / --no-ntp  override the clock-sync feature flag for this run
 #   --dry-run   simulate every step (no formatting/installing) - used by the sim
 #               and for a safe "what will happen" run.
 #
@@ -26,6 +27,7 @@ FLAVOR=arch DISK="" DRYRUN=0
 TARGET_MNT=/mnt/peacock-target
 ARCH="$(uname -m 2>/dev/null || echo aarch64)"
 case "$ARCH" in arm64) ARCH=aarch64 ;; esac
+NTP_OVERRIDE=""
 
 while [ $# -gt 0 ]; do
 	case "$1" in
@@ -35,10 +37,13 @@ while [ $# -gt 0 ]; do
 		--init)    shift 2 ;;
 		--disk)    DISK="$2"; shift 2 ;;
 		--arch)    ARCH="$2"; shift 2 ;;
+		--ntp)     NTP_OVERRIDE=1; shift ;;
+		--no-ntp)  NTP_OVERRIDE=0; shift ;;
 		--dry-run) DRYRUN=1; shift ;;
 		*) shift ;;
 	esac
 done
+[ -n "$NTP_OVERRIDE" ] && export PRP_NTP_ENABLE="$NTP_OVERRIDE"
 
 # Device profile (codename, boot.img geometry, flash target) is templated into
 # the overlay by assemble; this runs from the bootstrap /, so copy it there and
@@ -55,6 +60,19 @@ progress() { printf 'PROGRESS %s\n' "$1"; }
 log()      { printf 'LOG %s\n' "$*"; }
 done_ok()  { printf 'DONE\n'; exit 0; }
 fail()     { printf 'ERROR %s\n' "$*"; exit 1; }
+
+# One-shot clock sync before an HTTPS fetch. prp-ntp owns the feature flag and
+# config; it prints disabled|valid <epoch>|synced <epoch>|failed. Best-effort:
+# a blocked NTP port must not stop the install; the fetch reports the real error.
+sync_clock() {
+	command -v prp-ntp >/dev/null 2>&1 || return 0
+	ntp_state=$(prp-ntp sync 2>/dev/null || true)
+	case "$ntp_state" in
+		synced\ *) log "clock synced via NTP" ;;
+		valid\ *|disabled) : ;;
+		*) log "WARN: clock sync failed; continuing" ;;
+	esac
+}
 
 # Normalize a desktop/dm/flavor choice to a package suffix (lowercase, spaces->-).
 slug() { printf '%s' "$1" | tr 'A-Z ' 'a-z-'; }
@@ -154,6 +172,7 @@ else
 	# target-owned db so the installed system carries its own feather state.
 	PREFLIGHT_DB="${PRP_PREFLIGHT_DB:-/run/feather-preflight}"
 	rm -rf "$PREFLIGHT_DB"; mkdir -p "$PREFLIGHT_DB"
+	sync_clock
 	log "syncing repository index (pre-flight)"
 	FTR_DB_ROOT="$PREFLIGHT_DB" ftr sync || fail "ftr sync failed - is genmirror reachable + configured in feather.conf?"
 	progress 18
@@ -257,6 +276,7 @@ else
 	# is present in the target db.
 	export FTR_DB_ROOT="$TARGET_MNT/var/lib/feather"
 	mkdir -p "$FTR_DB_ROOT"
+	sync_clock
 	ftr sync || fail "ftr sync into target db failed."
 
 	# PRP knows its target at compile time (DEVICE_CODENAME, baked into device.conf). Confirm the
@@ -304,6 +324,7 @@ else
 	BP_BASE="$(cat /etc/peacock/blueprints-base 2>/dev/null || echo https://genmirror.peacockos.org/blueprints/edge)/$FLAVOR_SLUG"
 	# Stage the (large) base tarball on the target DISK, not PRP's RAM tmpfs, to avoid OOM.
 	mkdir -p "$TARGET_MNT/var/tmp"
+	sync_clock
 	BP_WORK="$TARGET_MNT/var/tmp" "$OOBE_BIN" --apply --kind install \
 		--base "$BP_BASE" --pubkey /etc/feather/genmirror.pub \
 		--root "$TARGET_MNT" \

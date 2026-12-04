@@ -171,6 +171,19 @@ load_config() {
   # Restart a wedged supplicant once per boot when a scan returns nothing
   # (1 = enabled, 0 = disabled). Skipped while associated.
   WIFI_SCAN_RETRY="${WIFI_SCAN_RETRY:-1}"
+
+  # --- clock sync (optional) -------------------------------------------------
+  # The installer fetches over HTTPS, which needs a valid date. Some devices
+  # boot at 1970 (no writable RTC, or firmware leaves it unset), so prp-ntp
+  # can sync once before the first fetch. This is a feature flag, not a
+  # board-specific path: set PRP_NTP_ENABLE=0 to disable it, and override the
+  # servers/timeouts per device if the defaults don't fit.
+  PRP_NTP_ENABLE="${PRP_NTP_ENABLE:-1}"
+  PRP_CLOCK_FLOOR="${PRP_CLOCK_FLOOR:-1704067200}" # 2024-01-01 UTC
+  PRP_NTP_SERVERS="${PRP_NTP_SERVERS:-pool.ntp.org time.cloudflare.com}"
+  PRP_NTP_FALLBACK_SERVERS="${PRP_NTP_FALLBACK_SERVERS:-162.159.200.1 216.239.35.0}"
+  PRP_NTP_TIMEOUT="${PRP_NTP_TIMEOUT:-20}"
+  PRP_NTP_FALLBACK_TIMEOUT="${PRP_NTP_FALLBACK_TIMEOUT:-10}"
 }
 
 # Substitute the @PRP_*@ template tokens in a copy of /init. Single-sourced so

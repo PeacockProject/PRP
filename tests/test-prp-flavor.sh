@@ -8,6 +8,9 @@ PRP_ROOT=$(CDPATH= cd -- "$HERE/.." && pwd)
 BIN="$PRP_ROOT/initramfs/rootfs/usr/bin/prp-flavor"
 LIBDIR="$PRP_ROOT/initramfs/rootfs/usr/lib/prp"
 export PRP_LIB_DIR="$LIBDIR"
+# Keep the fixture offline: prp-flavor calls prp-ntp before a real blueprint
+# fetch, but these tests use a fake OOBE and must never touch NTP.
+export PRP_NTP_ENABLE=0
 
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/prp-flavor-test.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT HUP INT TERM

@@ -130,6 +130,22 @@ paths need `FW_RUNTIME_AUX_PART`, which mounts that partition at `FW_AUX_MNT`;
 use an absolute path if another mechanism already mounted it. Both are trusted
 build-time profile content, not user input.
 
+### Clock sync
+
+HTTPS fetches need a valid date, and not every target starts with one. `prp-ntp`
+is an optional one-shot NTP sync, separate from `prp-net`: `prp-install` and
+`prp-flavor` call it before their first fetch, and it exits without touching the
+clock when disabled or already valid. `PRP_NTP_ENABLE=0` (or `--no-ntp`) turns
+it off; the environment overrides the generated `/etc/prp/ntp.conf`.
+
+| Knob | Meaning |
+|---|---|
+| `PRP_NTP_ENABLE` | `1` = sync before HTTPS fetches (default); `0` = disabled. |
+| `PRP_NTP_SERVERS` | Space-separated primary servers (default `pool.ntp.org time.cloudflare.com`). |
+| `PRP_NTP_FALLBACK_SERVERS` | Space-separated anycast/fallback servers used if the primary names fail. |
+| `PRP_NTP_TIMEOUT` / `PRP_NTP_FALLBACK_TIMEOUT` | Per-attempt timeouts in seconds. |
+| `PRP_CLOCK_FLOOR` | Epoch at or above which the clock is considered valid (default 2024-01-01). |
+
 ## Building a recovery image
 
 Quick start (standalone):

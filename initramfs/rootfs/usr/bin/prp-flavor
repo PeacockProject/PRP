@@ -25,6 +25,7 @@ ROOT=${PRP_FLAVOR_ROOT:-/mnt/peacock_root}
 ROOT_EXPLICIT=0
 MACHINE=0
 NEW_DEFAULT=""
+NTP_OVERRIDE=""
 ARCH="$(uname -m 2>/dev/null || echo aarch64)"
 case "$ARCH" in arm64) ARCH=aarch64 ;; esac
 
@@ -35,6 +36,8 @@ usage: prp-flavor [--root PATH] list [--machine]
        prp-flavor [--root PATH] default <name>
        prp-flavor [--root PATH] add <name>
        prp-flavor [--root PATH] remove <name> [--new-default <name>]
+
+Global: --ntp / --no-ntp overrides the PRP_NTP_ENABLE clock-sync flag.
 EOF
 }
 
@@ -80,6 +83,14 @@ while [ $# -gt 0 ]; do
 			NEW_DEFAULT=${1#*=}
 			shift
 			;;
+		--ntp)
+			NTP_OVERRIDE=1
+			shift
+			;;
+		--no-ntp)
+			NTP_OVERRIDE=0
+			shift
+			;;
 		--help|-h)
 			usage
 			exit 0
@@ -106,6 +117,7 @@ while [ $# -gt 0 ]; do
 	esac
 done
 [ -n "$CMD" ] || { usage; exit 2; }
+[ -n "$NTP_OVERRIDE" ] && export PRP_NTP_ENABLE="$NTP_OVERRIDE"
 
 # A flavor name is a single directory name, never a path.
 validate_name() {
@@ -306,6 +318,16 @@ cmd_add() {
 	trap cleanup EXIT
 
 	say "adding flavor '$name'..."
+	# The signed blueprint is fetched over HTTPS. prp-ntp owns the feature flag
+	# and config; a blocked NTP port only warns, the fetch reports its own error.
+	if command -v prp-ntp >/dev/null 2>&1; then
+		ntp_state=$(prp-ntp sync 2>/dev/null || true)
+		case "$ntp_state" in
+			synced\ *) say "clock synced via NTP" ;;
+			valid\ *|disabled) : ;;
+			*) printf 'prp-flavor: warning: clock sync failed; blueprint fetch may fail\n' >&2 ;;
+		esac
+	fi
 	# Run the installed base's own OOBE applier (same arch), pointed at the
 	# mounted base root. The signed install blueprint lays down the distro
 	# rootfs under /flavors/<name>; extract-base.sh writes active-flavor, so
