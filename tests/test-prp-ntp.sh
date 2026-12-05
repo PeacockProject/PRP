@@ -30,6 +30,7 @@ case "$cmd" in
 	timeout)
 		secs=$1 bin=$2
 		shift 2
+		[ -e /proc/self/fd/9 ] && echo fd9-leak >>"$FAKE_CALL_FILE"
 		printf '%s|%s\n' "$secs" "$*" >>"$FAKE_CALL_FILE"
 		if [ "${FAKE_NTP_FAIL_FIRST:-0}" = 1 ] && [ ! -f "$FAKE_CALL_FILE.first" ]; then
 			: >"$FAKE_CALL_FILE.first"
@@ -78,8 +79,10 @@ printf '0\n' >"$EPOCH"
 out=$(run_ntp sync --server ntp.example --timeout 3)
 expect_eq "synced output" "synced 1800000000" "$out"
 expect_eq "clock file updated" "1800000000" "$(cat "$EPOCH")"
-grep -q -- '3|ntpd -q -p pool.ntp.org -p time.cloudflare.com -p ntp.example' "$CALLS" \
+grep -q -- '3|ntpd -n -q -p pool.ntp.org -p time.cloudflare.com -p ntp.example' "$CALLS" \
 	&& ok || bad "primary server list not passed to ntpd"
+grep -q -- 'ntpd -n -q' "$CALLS" && ok || bad "ntpd not run in foreground (-n)"
+! grep -q 'fd9-leak' "$CALLS" && ok || bad "ntpd inherited the lock fd"
 
 # First query fails -> the fallback list is tried.
 printf '0\n' >"$EPOCH"
@@ -87,7 +90,7 @@ printf '0\n' >"$EPOCH"
 rm -f "$CALLS.first"
 out=$(FAKE_NTP_FAIL_FIRST=1 run_ntp sync)
 expect_eq "fallback synced output" "synced 1800000000" "$out"
-grep -q -- 'ntpd -q -p 162.159.200.1 -p 216.239.35.0' "$CALLS" \
+grep -q -- 'ntpd -n -q -p 162.159.200.1 -p 216.239.35.0' "$CALLS" \
 	&& ok || bad "fallback server list not passed to ntpd"
 
 # ---- failure is reported, and does not invent a clock ----------------------

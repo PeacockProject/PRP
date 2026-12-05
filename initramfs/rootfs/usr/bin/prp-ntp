@@ -78,16 +78,21 @@ time_valid() {
 }
 
 # Run one ntpd -q against a space-separated server list.
+#
+# -n keeps ntpd in the foreground: busybox ntpd daemonizes by default, which
+# detaches it from timeout, and the daemon then survives the timeout while
+# still holding the inherited lock fd. 9>&- closes that fd in the child too,
+# so even a stuck ntpd cannot keep /run/prp-ntp.lock held after we return.
 query() {
 	_bb=$1
 	_timeout=$2
 	_servers=$3
 	[ -n "$_servers" ] || return 1
-	set -- ntpd -q
+	set -- ntpd -n -q
 	for _s in $_servers; do
 		set -- "$@" -p "$_s"
 	done
-	"$_bb" timeout "$_timeout" "$_bb" "$@" >/dev/null 2>&1
+	"$_bb" timeout "$_timeout" "$_bb" "$@" 9>&- >/dev/null 2>&1
 }
 
 cmd_sync() {
@@ -108,7 +113,7 @@ cmd_sync() {
 	# Serialize with any other prp-ntp run: a second caller waits for the
 	# in-flight query and then sees the clock jump instead of querying again.
 	(
-		exec 9>"$PRP_NTP_LOCK" 2>/dev/null || exit 1
+		exec 9>"$PRP_NTP_LOCK" || { echo failed; exit 1; }
 		i=0
 		while ! "$bb" flock -n 9 2>/dev/null; do
 			if time_valid; then
