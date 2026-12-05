@@ -59,9 +59,15 @@ typedef struct {
 	size_t n_stages;
 } bp_blueprint;
 
+/* PRP devices have no writable RTC, so the clock can start at 1970 and HTTPS fetches then fail
+ * certificate validation ("not yet valid"). Runs `prp-ntp sync`, best effort, when the clock is
+ * before 2024-01-01. No-op when the clock is already valid or NTP is disabled/missing. */
+void bp_clock_sync(void);
+
 /* ---- fetch + verify (feather NOT involved — it stays a package manager) ----
- * Download `url` (and `url`.sig) via curl/wget to `out_path`, then verify the minisign signature
- * against `pubkey_path` in-process (bp_verify). Returns 0 only on a verified download. */
+ * Download `url` (and `url`.sig`) via curl/wget to `out_path`, then verify the minisign signature
+ * against `pubkey_path` in-process (bp_verify). Returns 0 only on a verified download.
+ * Syncs the clock first (see bp_clock_sync) because the mirror's certificate is time-validated. */
 int bp_fetch_verify(const char *url, const char *pubkey_path, const char *out_path,
                     char *err, size_t errsz);
 

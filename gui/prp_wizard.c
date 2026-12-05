@@ -60,8 +60,8 @@ static struct {
 static int clampi(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
 
 /* HTTPS needs a real date. Devices whose clock is not set by firmware start at
- * 1970; prp-ntp can set it before the fetch. If the flag is disabled or NTP is
- * unreachable, skip the remote index and keep the built-in flavor list. */
+ * 1970; bp_clock_sync() runs prp-ntp before the fetch. If the flag is disabled
+ * or NTP is unreachable, skip the remote index and keep the built-in list. */
 static int clock_is_valid(void) { return time(NULL) >= (time_t)1704067200; }
 
 static void render_step(void);
@@ -233,6 +233,8 @@ static void render_options(void) {
      * so adding a flavor never needs a PRP rebuild. Cached after the first fetch; on failure (or
      * no base URL) falls back to the built-in cfg.flavors. */
     const char *flavors = W.cfg.flavors;
+    if(W.cfg.blueprint_base_url && *W.cfg.blueprint_base_url && W.cfg.blueprint_pubkey)
+        bp_clock_sync();
     if(W.cfg.blueprint_base_url && *W.cfg.blueprint_base_url && W.cfg.blueprint_pubkey &&
        clock_is_valid()) {
         if(!W.flavors_buf[0]) {
