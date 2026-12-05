@@ -51,11 +51,13 @@ done
 # lean static-musl subset (fdisk/sfdisk/blkid/partx/losetup) — self-contained, so
 # PRP needs no glibc/ncurses/readline. wpa_supplicant + e2fsprogs land later;
 # absent ports are skipped with a warn.
-SHARED_PORTS=(busybox dropbear util-linux-prp e2fsprogs-prp peacock-splash wpa_supplicant peacock-mkinitfs peacock-init-wrapper mkbootimg)
+SHARED_PORTS=(busybox dropbear util-linux-prp e2fsprogs-prp peacock-splash wpa_supplicant peacock-mkinitfs peacock-init-wrapper mkbootimg ca-certificates openssl-prp curl-prp)
 # The dep list baked into the prp-base metapackage (names only). `feather` ships
 # ftr itself so the on-device installer (prp-install) can sync + install + manage
-# the keyring — without it the installer has no package manager.
-PRP_BASE_DEPS=(busybox dropbear util-linux-prp e2fsprogs-prp wpa_supplicant peacock-splash feather peacock-mkinitfs peacock-init-wrapper mkbootimg prp-gui prp-runtime)
+# the keyring — without it the installer has no package manager. curl-prp +
+# openssl-prp are the static-musl TLS stack: curl for ftr/GUI, and the openssl
+# CLI for BusyBox wget's validated-HTTPS helper.
+PRP_BASE_DEPS=(busybox dropbear util-linux-prp e2fsprogs-prp wpa_supplicant peacock-splash feather peacock-mkinitfs peacock-init-wrapper mkbootimg ca-certificates openssl-prp curl-prp prp-gui prp-runtime)
 
 WORK="$OUT_DIR/feather-assembly"
 REPO="$WORK/repo"; STAGE="$WORK/stage"; KEYS="$WORK/keys"
@@ -148,6 +150,14 @@ export FTR_CONFIG="$WORK/feather.conf"
 printf '[[repos]]\nname = "prp"\nurl = "file://%s"\npubkey = "%s"\n' "$REPO" "$KEYS/k.pub" >"$WORK/feather.conf"
 "$FTR" sync
 "$FTR" install --root "$STAGE" --arch "$ARCH" prp-base
+
+# The recovery rootfs is runtime-only. openssl-prp carries static archives,
+# headers, and pkg-config files for curl-prp's build_dep_sysroot; none of that
+# belongs in the boot image (and no compiler exists on-device to use it).
+find "$STAGE" \( -name '*.a' -o -name '*.la' -o -name '*.pc' \) -delete 2>/dev/null || true
+rm -rf "$STAGE/usr/include" "$STAGE/usr/lib/pkgconfig" "$STAGE/usr/share/aclocal" \
+       "$STAGE/usr/share/man" "$STAGE/usr/share/doc" 2>/dev/null || true
+echo "assemble: staged rootfs size after runtime trim: $(du -sh "$STAGE" | awk '{print $1}')"
 
 # Kernel modules + firmware for on-device wifi (and other modular drivers). The
 # boot kernel ships NO modules — they live here on the rootfs and are modprobe'd
