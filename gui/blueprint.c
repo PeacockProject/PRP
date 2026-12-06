@@ -10,7 +10,11 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include <fcntl.h>
 #include <sys/wait.h>
+
+/* Defined below; the capability answer check runs before the answers-store section. */
+const char *bp_answers_get(const bp_answers *a, const char *key);
 
 /* ---- small helpers ---- */
 static char *xdup(const char *s) { return s ? strdup(s) : NULL; }
@@ -51,6 +55,141 @@ static char *join_opts(toml_array_t *arr) {
 	return out;
 }
 
+/* ---- capabilities ---- */
+static int probe_ok(const char *cmd) {
+	if (!cmd || !*cmd) return 0;
+	pid_t pid = fork();
+	if (pid == 0) {
+		int fd = open("/dev/null", O_WRONLY);
+		if (fd >= 0) {
+			dup2(fd, STDOUT_FILENO);
+			dup2(fd, STDERR_FILENO);
+			if (fd > STDERR_FILENO) close(fd);
+		}
+		alarm(5);
+		execlp("sh", "sh", "-c", cmd, (char *)NULL);
+		_exit(127);
+	}
+	if (pid < 0) return 0;
+	int status = 0;
+	if (waitpid(pid, &status, 0) != pid) return 0;
+	return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+int bp_capability_available(const bp_blueprint *bp, const char *name) {
+	if (!bp || !name || !*name) return 0;
+	for (size_t i = 0; i < bp->n_capabilities; i++)
+		if (!strcmp(bp->capabilities[i].name, name))
+			return bp->capabilities[i].available;
+	return 0;
+}
+
+static const char *option_capability(const bp_field *f, const char *option) {
+	for (size_t i = 0; i < f->n_option_reqs; i++)
+		if (!strcmp(f->option_reqs[i].option, option))
+			return f->option_reqs[i].capability;
+	return NULL;
+}
+
+int bp_field_option_allowed(const bp_blueprint *bp, const bp_field *f, const char *option) {
+	const char *cap = option_capability(f, option);
+	if (!cap || !*cap) return 1;
+	return bp_capability_available(bp, cap);
+}
+
+static void eval_capabilities(bp_blueprint *bp) {
+	for (size_t i = 0; i < bp->n_capabilities; i++)
+		bp->capabilities[i].available = probe_ok(bp->capabilities[i].probe);
+}
+
+static void filter_gated_options(bp_blueprint *bp) {
+	for (size_t s = 0; s < bp->n_stages; s++) {
+		for (size_t j = 0; j < bp->stages[s].n_fields; j++) {
+			bp_field *f = &bp->stages[s].fields[j];
+			if (!f->options || f->n_option_reqs == 0) continue;
+			char *out = NULL;
+			size_t len = 0;
+			int first = 1;
+			for (const char *p = f->options; p; ) {
+				const char *nl = strchr(p, '\n');
+				size_t n = nl ? (size_t)(nl - p) : strlen(p);
+				char opt[256];
+				if (n >= sizeof opt) n = sizeof opt - 1;
+				memcpy(opt, p, n); opt[n] = '\0';
+				if (bp_field_option_allowed(bp, f, opt)) {
+					out = realloc(out, len + n + 2);
+					if (!first) out[len++] = '\n';
+					memcpy(out + len, opt, n);
+					len += n;
+					out[len] = '\0';
+					first = 0;
+				}
+				p = nl ? nl + 1 : NULL;
+			}
+			free(f->options);
+			f->options = out ? out : xdup("none");
+			if (f->def && !bp_field_option_allowed(bp, f, f->def)) {
+				const char *q = f->options;
+				const char *nl = q ? strchr(q, '\n') : NULL;
+				size_t n = q ? (nl ? (size_t)(nl - q) : strlen(q)) : 0;
+				char *nd = malloc(n + 1);
+				if (n) memcpy(nd, q, n);
+				nd[n] = '\0';
+				free(f->def);
+				f->def = nd;
+			}
+		}
+	}
+}
+
+static void cap_env_name(char *dst, size_t cap, const char *prefix, const char *name, int upper) {
+	size_t n = strlen(prefix);
+	if (n >= cap) n = cap - 1;
+	memcpy(dst, prefix, n);
+	dst[n] = '\0';
+	for (const char *p = name; *p && n + 1 < cap; p++) {
+		char c = *p;
+		if (upper) c = (char)(c >= 'a' && c <= 'z' ? c - 32 : c);
+		if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')))
+			c = '_';
+		dst[n++] = c;
+	}
+	dst[n] = '\0';
+}
+
+void bp_capability_env(const bp_blueprint *bp) {
+	if (!bp) return;
+	for (size_t i = 0; i < bp->n_capabilities; i++) {
+		char key[160];
+		const char *val = bp->capabilities[i].available ? "1" : "0";
+		cap_env_name(key, sizeof key, "BP_CAP_", bp->capabilities[i].name, 1);
+		setenv(key, val, 1);
+		cap_env_name(key, sizeof key, "cap_", bp->capabilities[i].name, 0);
+		setenv(key, val, 1);
+	}
+}
+
+int bp_answers_check_capabilities(const bp_blueprint *bp, const bp_answers *a,
+                                  char *err, size_t errsz) {
+	if (!bp || !a) return 0;
+	for (size_t s = 0; s < bp->n_stages; s++) {
+		for (size_t j = 0; j < bp->stages[s].n_fields; j++) {
+			const bp_field *f = &bp->stages[s].fields[j];
+			if (!f->key || f->n_option_reqs == 0) continue;
+			const char *v = bp_answers_get(a, f->key);
+			if (!v || !*v) continue;
+			if (!bp_field_option_allowed(bp, f, v)) {
+				const char *cap = option_capability(f, v);
+				snprintf(err, errsz,
+				         "%s option \"%s\" needs capability \"%s\", which this device does not provide",
+				         f->key, v, cap ? cap : "?");
+				return -1;
+			}
+		}
+	}
+	return 0;
+}
+
 /* ---- load / free ---- */
 bp_blueprint *bp_load(const char *path, char *errbuf, size_t errbufsz) {
 	FILE *fp = fopen(path, "r");
@@ -70,6 +209,19 @@ bp_blueprint *bp_load(const char *path, char *errbuf, size_t errbufsz) {
 	if (arch) {
 		bp->archive_url    = tstr(arch, "url");
 		bp->archive_sha256 = tstr(arch, "sha256");
+	}
+	toml_table_t *caps = toml_table_in(root, "capabilities");
+	if (caps) {
+		int cn = 0;
+		for (int i = 0; toml_key_in(caps, i); i++) cn++;
+		bp->capabilities = calloc(cn > 0 ? cn : 1, sizeof(bp_capability));
+		for (int i = 0; ; i++) {
+			const char *k = toml_key_in(caps, i);
+			if (!k) break;
+			bp_capability *c = &bp->capabilities[bp->n_capabilities++];
+			c->name = xdup(k);
+			c->probe = tstr(caps, k);
+		}
 	}
 
 	toml_array_t *stages = toml_array_in(root, "stage");
@@ -125,10 +277,25 @@ bp_blueprint *bp_load(const char *path, char *errbuf, size_t errbufsz) {
 					f->required = rq.ok ? rq.u.b : 0;
 					toml_array_t *opts = toml_array_in(ft, "options");
 					if (opts) f->options = join_opts(opts);
+					toml_table_t *oreq = toml_table_in(ft, "option_requires");
+					if (oreq) {
+						int on = 0;
+						for (int k = 0; toml_key_in(oreq, k); k++) on++;
+						f->option_reqs = calloc(on > 0 ? on : 1, sizeof(bp_option_req));
+						for (int k = 0; ; k++) {
+							const char *ok = toml_key_in(oreq, k);
+							if (!ok) break;
+							bp_option_req *r = &f->option_reqs[f->n_option_reqs++];
+							r->option = xdup(ok);
+							r->capability = tstr(oreq, ok);
+						}
+					}
 				}
 			}
 		}
 	}
+	eval_capabilities(bp);
+	filter_gated_options(bp);
 	toml_free(root);
 	return bp;
 }
@@ -145,11 +312,22 @@ void bp_free(bp_blueprint *bp) {
 			bp_field *f = &s->fields[j];
 			free(f->key); free(f->label); free(f->options); free(f->def);
 			free(f->placeholder); free(f->validate); free(f->when);
+			for (size_t k = 0; k < f->n_option_reqs; k++) {
+				free(f->option_reqs[k].option);
+				free(f->option_reqs[k].capability);
+			}
+			free(f->option_reqs);
 		}
 		free(s->fields);
 	}
 	free(bp->stages); free(bp->kind); free(bp->flavor); free(bp->title);
-	free(bp->archive_url); free(bp->archive_sha256); free(bp);
+	free(bp->archive_url); free(bp->archive_sha256);
+	for (size_t i = 0; i < bp->n_capabilities; i++) {
+		free(bp->capabilities[i].name);
+		free(bp->capabilities[i].probe);
+	}
+	free(bp->capabilities);
+	free(bp);
 }
 
 /* ---- phase ordering (stable topo sort by `requires`) ---- */

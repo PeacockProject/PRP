@@ -16,6 +16,11 @@ typedef enum {
 } bp_field_type;
 
 typedef struct {
+	char *option;
+	char *capability;
+} bp_option_req;
+
+typedef struct {
 	char *key;          /* answer key; NULL for info fields */
 	bp_field_type type;
 	char *label;
@@ -25,6 +30,8 @@ typedef struct {
 	char *validate;     /* POSIX ERE checked on capture; else NULL */
 	char *when;         /* per-field show-if expression; else NULL */
 	int required;
+	bp_option_req *option_reqs; /* per-option capability gates; may be empty */
+	size_t n_option_reqs;
 } bp_field;
 
 typedef enum { BP_PHASE_INSTALL, BP_PHASE_OOBE } bp_phase;
@@ -47,6 +54,12 @@ typedef struct {
 } bp_stage;
 
 typedef struct {
+	char *name;
+	char *probe;        /* shell command; capability is present when it exits 0 */
+	int available;      /* evaluated by bp_load() */
+} bp_capability;
+
+typedef struct {
 	int schema;
 	char *kind;          /* "install" | "oobe" */
 	char *flavor;
@@ -55,6 +68,10 @@ typedef struct {
 	 * signed, so the digest is trusted: the download is verified against it before extraction. */
 	char *archive_url;
 	char *archive_sha256;
+	/* [capabilities] — named probes (e.g. `accel`) used to gate dropdown options. Evaluated at
+	 * load time; the result is exported to stage scripts as $cap_<name> / $BP_CAP_<NAME>. */
+	bp_capability *capabilities;
+	size_t n_capabilities;
 	bp_stage *stages;
 	size_t n_stages;
 } bp_blueprint;
@@ -83,6 +100,15 @@ int bp_fetch_flavors(const char *base_url, const char *pubkey_path, char *out, s
 /* Parse a blueprint TOML. Returns NULL on error with errbuf filled. */
 bp_blueprint *bp_load(const char *path, char *errbuf, size_t errbufsz);
 void bp_free(bp_blueprint *bp);
+
+/* ---- capabilities ----
+ * bp_load() evaluates every [capabilities] probe and filters gated dropdown options, so the UI
+ * never offers an option this device cannot run. A capability that is not declared is treated as
+ * unavailable (fail closed). */
+int bp_capability_available(const bp_blueprint *bp, const char *name);
+int bp_field_option_allowed(const bp_blueprint *bp, const bp_field *f, const char *option);
+/* Set BP_CAP_<NAME> and cap_<name> to 1/0 for every declared capability. */
+void bp_capability_env(const bp_blueprint *bp);
 
 /* Stages of `phase`, topologically ordered by `requires`. Fills `out` (caller-provided array of
  * at least bp->n_stages pointers); returns the count placed. */
@@ -115,6 +141,10 @@ int bp_when_eval(const char *expr, const bp_answers *a);
 char *bp_expand(const char *s, const bp_answers *a);
 /* Validate `val` against a POSIX ERE; 1 if ok or regex NULL/empty. */
 int bp_validate(const char *regex, const char *val);
+/* Reject a captured dropdown answer whose option is gated by an unavailable capability. Returns
+ * 0 when every answered option is allowed, -1 with `err` filled otherwise. */
+int bp_answers_check_capabilities(const bp_blueprint *bp, const bp_answers *a,
+                                  char *err, size_t errsz);
 
 /* ---- action execution (headless-capable; no LVGL) ----
  * Runs the stage's action/action_script under /bin/sh with: a sourced preamble defining
