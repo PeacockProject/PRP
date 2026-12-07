@@ -21,6 +21,53 @@ prp_flavor_log() {
 	fi
 }
 
+# --- nested blueprint protocol isolation --------------------------------------
+# prp-install and `peacock-oobe --apply` use the SAME STEP/PROGRESS/LOG/DONE/
+# ERROR line protocol. A child's DONE must never reach the GUI raw: the wizard
+# treats it as the whole installer finishing, closes the pipe, and the parent
+# dies on its next write (historically before step 4c, leaving an unbootable
+# half-install). Run nested protocol children through this translator instead.
+# PROGRESS is rescaled into [start,end]; every other line is logged with a
+# label (so nested STEP/ERROR/DONE cannot alter the parent's state), and the
+# child's exit status is returned for the caller to act on.
+prp_protocol_log() {
+	if type log >/dev/null 2>&1; then
+		log "$*"
+	else
+		printf '%s\n' "$*" >&2
+	fi
+}
+
+prp_protocol_progress() {
+	if type progress >/dev/null 2>&1; then
+		progress "$1"
+	fi
+}
+
+# Usage: prp_run_protocol <label> <start> <end> -- <command...>
+prp_run_protocol() {
+	local label start end rcfile rc line pct
+	label="$1"; start="$2"; end="$3"
+	shift 3
+	[ "${1:-}" = "--" ] && shift
+	rcfile="${TMPDIR:-/tmp}/prp-protocol-rc.$$"
+	rm -f "$rcfile"
+	( "$@" 2>&1; printf '%s\n' "$?" > "$rcfile" ) | while IFS= read -r line; do
+		case "$line" in
+			PROGRESS\ *)
+				pct="${line#PROGRESS }"
+				case "$pct" in ''|*[!0-9]*) pct=0 ;; esac
+				[ "$pct" -le 100 ] || pct=100
+				prp_protocol_progress $((start + pct * (end - start) / 100))
+				;;
+			*) prp_protocol_log "$label: $line" ;;
+		esac
+	done
+	rc="$(cat "$rcfile" 2>/dev/null || echo 1)"
+	rm -f "$rcfile"
+	return "$rc"
+}
+
 apply_flavor_glue() {
 	local froot
 	froot="$1"

@@ -325,7 +325,15 @@ else
 	# Stage the (large) base tarball on the target DISK, not PRP's RAM tmpfs, to avoid OOM.
 	mkdir -p "$TARGET_MNT/var/tmp"
 	sync_clock
-	BP_WORK="$TARGET_MNT/var/tmp" "$OOBE_BIN" --apply --kind install \
+	# peacock-oobe speaks the SAME STEP/PROGRESS/LOG/DONE/ERROR protocol as this
+	# script. Its output must never reach the GUI raw: a nested DONE used to be
+	# mistaken for the whole installer finishing, so the wizard closed the pipe
+	# and this script died on the next write (before step 4c). prp_run_protocol
+	# logs the child's lines, rescales its progress into this step's 50..66%
+	# slice, and returns its exit status for us to act on.
+	BP_WORK="$TARGET_MNT/var/tmp"
+	export BP_WORK
+	prp_run_protocol flavor 50 66 -- "$OOBE_BIN" --apply --kind install \
 		--base "$BP_BASE" --pubkey /etc/feather/genmirror.pub \
 		--root "$TARGET_MNT" \
 		--set flavor="$FLAVOR_SLUG" --set arch="$ARCH" --set target="$TARGET_MNT" \
