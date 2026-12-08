@@ -40,10 +40,16 @@ static uint32_t g_screen_h = 1920;
 static int g_scale_pct = 100;
 static char g_logo_path[256] = {0};
 static lv_display_t *g_disp = NULL;
+// Android touch drivers on these panels emit coordinates in panel pixels even
+// when EVIOCGABS reports a 0..4095 range (daisy's Goodix does exactly this).
+// Keep the true panel size so the v9 evdev driver calibrates panel -> logical.
+static uint32_t g_panel_w = 0;
+static uint32_t g_panel_h = 0;
 
-// LVGL 9's evdev driver calibrates the panel's raw ABS range to the display
-// resolution at read time, so no manual DPI division is needed even though we
-// render at a logical (downscaled) resolution.
+// LVGL 9's evdev driver maps the input's ABS range onto the display resolution
+// at read time. Some Android touch drivers advertise 0..4095 via EVIOCGABS but
+// emit panel pixels, so touch_apply_calibration() pins the range to the panel.
+// No manual DPI division is needed even though we render at a logical resolution.
 
 static prp_wizard_cfg_t g_wiz;
 static prp_flavor_cfg_t g_flavor;
@@ -273,6 +279,11 @@ static bool pick_touch_event(char *out_path, size_t out_sz) {
     return false;
 }
 
+static void touch_apply_calibration(lv_indev_t *indev) {
+    if(!indev || g_panel_w == 0 || g_panel_h == 0) return;
+    lv_evdev_set_calibration(indev, 0, 0, (int)g_panel_w - 1, (int)g_panel_h - 1);
+}
+
 static void try_late_touch_attach(void) {
     if(g_touch_attached) return;
     uint64_t now = now_ms();
@@ -284,6 +295,7 @@ static void try_late_touch_attach(void) {
     lv_indev_t *indev = lv_evdev_create(LV_INDEV_TYPE_POINTER, ev_path);
     if(!indev) return;
     if(g_disp) lv_indev_set_display(indev, g_disp);
+    touch_apply_calibration(indev);
 
     g_touch_attached = true;
     fprintf(stderr, "prp-gui: touch input attached late: %s\n", ev_path);
@@ -580,6 +592,8 @@ int main(int argc, char **argv) {
     prp_fbdev_clear(&fb, 0x0000);
     g_screen_w = fb.width;
     g_screen_h = fb.height;
+    g_panel_w = fb.width;
+    g_panel_h = fb.height;
 
     // DPI scaling: render the UI at a LOGICAL resolution (native / factor) and
     // upscale factor× in the fbdev flush. Two wins at once — fewer pixels are
@@ -637,6 +651,7 @@ int main(int argc, char **argv) {
         lv_indev_t *indev = lv_evdev_create(LV_INDEV_TYPE_POINTER, ev_path);
         if(indev) {
             lv_indev_set_display(indev, disp);
+            touch_apply_calibration(indev);
             ev_ok = true;
         } else {
             fprintf(stderr, "prp-gui: configured touch input failed: %s\n", ev_path);
@@ -650,6 +665,7 @@ int main(int argc, char **argv) {
                 lv_indev_t *indev = lv_evdev_create(LV_INDEV_TYPE_POINTER, ev_path);
                 if(indev) {
                     lv_indev_set_display(indev, disp);
+                    touch_apply_calibration(indev);
                     ev_ok = true;
                 }
             }
