@@ -22,7 +22,7 @@
 #define LV_CONF_INCLUDE_SIMPLE 1
 #include "lvgl/lvgl.h"
 
-#include "lv_drivers/indev/evdev.h"
+#include "lvgl/drivers/indev/lv_evdev.h"
 
 #include "prp_fbdev.h"
 #include "prp_flavor_ui.h"
@@ -35,26 +35,12 @@ static volatile sig_atomic_t g_stop = 0;
 static uint32_t g_screen_w = 1080;
 static uint32_t g_screen_h = 1920;
 static int g_scale_pct = 100;
-static int g_touch_div = 1;   // divide raw touch coords by the DPI factor (logical render)
 static char g_logo_path[256] = {0};
+static lv_display_t *g_disp = NULL;
 
-// The evdev driver reports raw panel-pixel coords; when we render at a logical
-// resolution (DPI upscale), scale touch down by the same factor so taps land on
-// the right widget.
-// evdev_read clamps its reported point to the (logical) display resolution, which
-// destroys the real position when we render scaled. The driver keeps the raw,
-// pre-clamp panel coordinate in these globals — use them and scale by the factor.
-extern int evdev_root_x;
-extern int evdev_root_y;
-static void prp_evdev_read_scaled(lv_indev_drv_t *drv, lv_indev_data_t *data) {
-    evdev_read(drv, data);   // pumps events: updates evdev_root_x/y + button state
-    if(g_touch_div > 1) {
-        data->point.x = (lv_coord_t)(evdev_root_x / g_touch_div);
-        data->point.y = (lv_coord_t)(evdev_root_y / g_touch_div);
-        if(data->point.x >= (lv_coord_t)g_screen_w) data->point.x = (lv_coord_t)g_screen_w - 1;
-        if(data->point.y >= (lv_coord_t)g_screen_h) data->point.y = (lv_coord_t)g_screen_h - 1;
-    }
-}
+// LVGL 9's evdev driver calibrates the panel's raw ABS range to the display
+// resolution at read time, so no manual DPI division is needed even though we
+// render at a logical (downscaled) resolution.
 
 static prp_wizard_cfg_t g_wiz;
 static prp_flavor_cfg_t g_flavor;
@@ -284,7 +270,9 @@ static void try_late_touch_attach(void) {
 
     char ev_path[128] = {0};
     if(!pick_touch_event(ev_path, sizeof(ev_path))) return;
-    if(!evdev_set_file(ev_path)) return;
+    lv_indev_t *indev = lv_evdev_create(LV_INDEV_TYPE_POINTER, ev_path);
+    if(!indev) return;
+    if(g_disp) lv_indev_set_display(indev, g_disp);
 
     g_touch_attached = true;
     fprintf(stderr, "prp-gui: touch input attached late: %s\n", ev_path);
@@ -584,52 +572,59 @@ int main(int argc, char **argv) {
     // software-rendered (smoother swipes) and the whole UI is uniformly larger
     // (readable on a high-DPI panel like daisy's 1080x2280). The factor comes
     // from scale_pct (200 -> 2x). On the logical canvas the UI then lays out
-    // neutrally (scale_pct reset to 100); the flush does the upscale + touch
-    // auto-maps because the evdev driver scales to the display resolution.
+    // neutrally (scale_pct reset to 100); the flush does the upscale, and the
+    // v9 evdev driver maps the panel's raw range onto the logical display.
     int dpi_factor = g_scale_pct / 100;
     if(dpi_factor < 1) dpi_factor = 1;
     if(dpi_factor > 1) {
         g_screen_w = (int)fb.width / dpi_factor;
         g_screen_h = (int)fb.height / dpi_factor;
         prp_fbdev_set_scale(dpi_factor);
-        g_touch_div = dpi_factor;
         g_scale_pct = 100;
         fprintf(stderr, "prp-gui: DPI scale %dx -> logical %dx%d (panel %ux%u)\n",
                 dpi_factor, g_screen_w, g_screen_h, fb.width, fb.height);
     }
 
-    lv_disp_draw_buf_t draw_buf;
     // Modest draw buffer: fixed number of lines to keep memory bounded.
+    // v9 lv_color_t is 24-bit, but the render format is RGB565: size the
+    // buffer with lv_color16_t and pass the size in BYTES.
     const uint32_t buf_lines = 64;
     size_t buf_px = (size_t)g_screen_w * (size_t)buf_lines;
-    lv_color_t *buf1 = (lv_color_t *)malloc(buf_px * sizeof(lv_color_t));
-    lv_color_t *buf2 = (lv_color_t *)malloc(buf_px * sizeof(lv_color_t));
+    lv_color16_t *buf1 = (lv_color16_t *)malloc(buf_px * sizeof(lv_color16_t));
+    lv_color16_t *buf2 = (lv_color16_t *)malloc(buf_px * sizeof(lv_color16_t));
     if(!buf1 || !buf2) {
         fprintf(stderr, "prp-gui: out of memory\n");
         return 1;
     }
-    lv_disp_draw_buf_init(&draw_buf, buf1, buf2, (uint32_t)buf_px);
 
-    lv_disp_drv_t disp_drv;
-    lv_disp_drv_init(&disp_drv);
-    disp_drv.draw_buf = &draw_buf;
-    disp_drv.flush_cb = prp_fbdev_flush;
-    disp_drv.hor_res = (lv_coord_t)g_screen_w;
-    disp_drv.ver_res = (lv_coord_t)g_screen_h;
-    lv_disp_t *disp = lv_disp_drv_register(&disp_drv);
+    lv_display_t *disp = lv_display_create((int32_t)g_screen_w, (int32_t)g_screen_h);
+    if(!disp) {
+        fprintf(stderr, "prp-gui: display create failed\n");
+        return 1;
+    }
+    lv_display_set_flush_cb(disp, prp_fbdev_flush);
+    lv_display_set_buffers(disp, buf1, buf2,
+                           (uint32_t)(buf_px * sizeof(lv_color16_t)),
+                           LV_DISPLAY_RENDER_MODE_PARTIAL);
     // Be explicit about an opaque black display background to avoid inheriting whatever
-    // a previous boot stage left in fb0.
-    lv_disp_set_bg_color(disp, lv_color_hex(PK_BG));
-    lv_disp_set_bg_opa(disp, LV_OPA_COVER);
+    // a previous boot stage left in fb0. v9 removed the display-level bg API; set it
+    // on the display's active screen instead.
+    lv_obj_t *scr = lv_display_get_screen_active(disp);
+    lv_obj_set_style_bg_color(scr, lv_color_hex(PK_BG), 0);
+    lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
+    g_disp = disp;
 
-    // Input (touch)
-    evdev_init();
+    // Input (touch): v9's evdev driver owns the fd and calibrates raw ABS
+    // coordinates to this display's (logical) resolution.
     char ev_path[128] = {0};
     bool ev_ok = false;
     if(cfg.input[0]) {
         snprintf(ev_path, sizeof(ev_path), "%s", cfg.input);
-        ev_ok = evdev_set_file(ev_path);
-        if(!ev_ok) {
+        lv_indev_t *indev = lv_evdev_create(LV_INDEV_TYPE_POINTER, ev_path);
+        if(indev) {
+            lv_indev_set_display(indev, disp);
+            ev_ok = true;
+        } else {
             fprintf(stderr, "prp-gui: configured touch input failed: %s\n", ev_path);
             ev_path[0] = '\0';
         }
@@ -638,7 +633,11 @@ int main(int argc, char **argv) {
         // Input nodes can appear slightly after fbdev/UI startup on some boots.
         for(int i = 0; i < 30 && !ev_ok; i++) {
             if(pick_touch_event(ev_path, sizeof(ev_path))) {
-                ev_ok = evdev_set_file(ev_path);
+                lv_indev_t *indev = lv_evdev_create(LV_INDEV_TYPE_POINTER, ev_path);
+                if(indev) {
+                    lv_indev_set_display(indev, disp);
+                    ev_ok = true;
+                }
             }
             if(!ev_ok) usleep(200000);
         }
@@ -650,11 +649,6 @@ int main(int argc, char **argv) {
     }
     g_touch_attached = ev_ok;
     g_touch_retry_due_ms = now_ms() + 1000;
-    lv_indev_drv_t indev_drv;
-    lv_indev_drv_init(&indev_drv);
-    indev_drv.type = LV_INDEV_TYPE_POINTER;
-    indev_drv.read_cb = prp_evdev_read_scaled;
-    lv_indev_drv_register(&indev_drv);
 
     // Optional power key input device for Android-style long-press power menu.
     char pwr_path[128] = {0};

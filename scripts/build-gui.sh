@@ -13,15 +13,13 @@ require_cmd curl
 require_cmd tar
 require_cmd zig
 require_cmd find
-require_cmd python3
 
 load_config "$CFG"
 mkdir -p "$OUT_DIR"
 
-LVGL_TAG="${LVGL_TAG:-v8.3.11}"
+# LVGL 9 has the evdev + SDL drivers in-tree; lv_drivers is no longer used.
+LVGL_TAG="${LVGL_TAG:-v9.6.0}"
 LVGL_URL="https://codeload.github.com/lvgl/lvgl/tar.gz/refs/tags/${LVGL_TAG}"
-LVD_REF="${LVD_REF:-release/v8.3}"
-LVD_URL="https://codeload.github.com/lvgl/lv_drivers/tar.gz/refs/heads/${LVD_REF}"
 
 TOOLS_DIR="$OUT_DIR/tools"
 SRC_DIR="$TOOLS_DIR/gui-src"
@@ -31,10 +29,7 @@ OUT_BIN_DIR="$TOOLS_DIR/gui-out/${TARGET_ARCH}"
 mkdir -p "$SRC_DIR" "$BUILD_DIR" "$OUT_BIN_DIR"
 
 LVGL_TARBALL="$SRC_DIR/lvgl-${LVGL_TAG}.tar.gz"
-LVD_TARBALL="$SRC_DIR/lv_drivers-${LVD_REF//\//-}.tar.gz"
-
 LVGL_DIR="$SRC_DIR/lvgl-${LVGL_TAG#v}"
-LVD_DIR="$SRC_DIR/lv_drivers-${LVD_REF//\//-}"
 
 if [[ ! -f "$LVGL_TARBALL" ]]; then
   echo "gui: downloading lvgl ${LVGL_TAG}"
@@ -42,39 +37,6 @@ if [[ ! -f "$LVGL_TARBALL" ]]; then
 fi
 if [[ ! -d "$LVGL_DIR" ]]; then
   tar -xzf "$LVGL_TARBALL" -C "$SRC_DIR"
-fi
-
-if [[ ! -f "$LVD_TARBALL" ]]; then
-  echo "gui: downloading lv_drivers"
-  curl -L --fail -o "$LVD_TARBALL" "$LVD_URL"
-fi
-if [[ ! -d "$LVD_DIR" ]]; then
-  tar -xzf "$LVD_TARBALL" -C "$SRC_DIR"
-  # GitHub tar extracts to lv_drivers-<ref>/
-  if [[ -d "$SRC_DIR/lv_drivers-${LVD_REF//\//-}" ]]; then
-    : # ok
-  else
-    # best-effort: pick the only lv_drivers-* directory
-    tmp_dir="$(find "$SRC_DIR" -maxdepth 1 -type d -name 'lv_drivers-*' | head -n 1 || true)"
-    [[ -n "$tmp_dir" ]] && mv -f "$tmp_dir" "$LVD_DIR" 2>/dev/null || true
-  fi
-fi
-
-# lv_drivers v8.3 evdev has an ABS_MT_TRACKING_ID handling bug:
-# it only marks press when tracking_id == 0. Real devices often use non-zero IDs.
-# Patch it to treat any non-negative tracking_id as pressed.
-EVDEV_SRC="$LVD_DIR/indev/evdev.c"
-if [[ -f "$EVDEV_SRC" ]]; then
-  python3 - "$EVDEV_SRC" <<'PY'
-import re, sys
-p = sys.argv[1]
-s = open(p, "r", encoding="utf-8").read()
-s2 = re.sub(r"else if\(in\.value == 0\)\s*evdev_button = LV_INDEV_STATE_PR;",
-            "else if(in.value != -1)\n                                    evdev_button = LV_INDEV_STATE_PR;",
-            s, count=1)
-if s2 != s:
-    open(p, "w", encoding="utf-8").write(s2)
-PY
 fi
 
 OUT_BIN="$OUT_BIN_DIR/prp-gui"
@@ -99,7 +61,6 @@ if [[ -f "$OUT_BIN" \
   && "$OUT_BIN" -nt "$PRP_ROOT/gui/prp_logo.c" \
   && "$OUT_BIN" -nt "$PRP_ROOT/gui/prp_logo.h" \
   && "$OUT_BIN" -nt "$PRP_ROOT/gui/lv_conf.h" \
-  && "$OUT_BIN" -nt "$PRP_ROOT/gui/lv_drv_conf.h" \
   ]]; then
   echo "gui: using cached $OUT_BIN"
   ls -lh "$OUT_BIN"
@@ -108,22 +69,15 @@ fi
 
 echo "gui: building prp-gui (static ${TARGET_ARCH} ${ZIG_TARGET})"
 
-# Canonicalize for symlinks (so the include tree doesn't end up with broken relative links).
+# Canonicalize for the include paths.
 LVGL_ABS="$(cd "$LVGL_DIR" && pwd)"
-LVD_ABS="$(cd "$LVD_DIR" && pwd)"
 
-# Build-time include layout so third-party code can include "lvgl/lvgl.h" and "lv_drivers/...".
-# lvgl.h uses relative includes like "src/...", so we also link the "src" tree next to it.
+# v9 keeps public headers in include/ and sources in src/. Put lv_conf.h in its
+# own include root so LV_CONF_INCLUDE_SIMPLE finds it before any system copy.
 INC_ROOT="$BUILD_DIR/include"
 rm -rf "$INC_ROOT"
-mkdir -p "$INC_ROOT/lvgl"
-ln -snf "$LVGL_ABS/lvgl.h" "$INC_ROOT/lvgl/lvgl.h"
-ln -snf "$LVGL_ABS/src" "$INC_ROOT/lvgl/src"
-ln -snf "$LVD_ABS" "$INC_ROOT/lv_drivers"
-
-# Use PRP's minimal configs.
+mkdir -p "$INC_ROOT"
 cp -a "$PRP_ROOT/gui/lv_conf.h" "$INC_ROOT/lv_conf.h"
-cp -a "$PRP_ROOT/gui/lv_drv_conf.h" "$INC_ROOT/lv_drv_conf.h"
 
 # Read the source list via a temp file rather than process substitution
 # (`< <(...)`): process substitution needs /dev/fd, which isn't present in the
@@ -136,7 +90,6 @@ rm -f "$_lvgl_src_list"
 
 SRCS=(
   "${LVGL_SRCS[@]}"
-  "$LVD_DIR/indev/evdev.c"
   "$PRP_ROOT/gui/prp_fbdev.c"
   "$PRP_ROOT/gui/prp_logo.c"
   "$PRP_ROOT/gui/fonts/pk_serif_30.c"
@@ -157,9 +110,8 @@ SRCS=(
 
 INCS=(
   "-I$INC_ROOT"
-  "-I$INC_ROOT/lv_drivers"
-  "-I$INC_ROOT/lv_drivers/display"
-  "-I$INC_ROOT/lv_drivers/indev"
+  "-I$LVGL_ABS/include"
+  "-I$LVGL_ABS/src"
 )
 
 zig cc -target "$ZIG_TARGET" -static -Os -ffunction-sections -fdata-sections \

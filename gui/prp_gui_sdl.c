@@ -18,8 +18,18 @@
 
 #define LV_CONF_INCLUDE_SIMPLE 1
 #include "lvgl/lvgl.h"
+#include "lvgl/drivers/sdl/lv_sdl_window.h"
+#include "lvgl/drivers/sdl/lv_sdl_mouse.h"
 
-#include "lv_drivers/sdl/sdl.h"
+#ifndef SDL_HOR_RES
+#define SDL_HOR_RES 540
+#endif
+#ifndef SDL_VER_RES
+#define SDL_VER_RES 960
+#endif
+#ifndef SDL_ZOOM
+#define SDL_ZOOM 1
+#endif
 
 #include "prp_flavor_ui.h"
 #include "prp_ui.h"
@@ -124,29 +134,18 @@ int main(int argc, char **argv) {
     }
 
     lv_init();
-    sdl_init();
 
-    /* Display */
-    static lv_disp_draw_buf_t draw_buf;
-    static lv_color_t buf1[SDL_HOR_RES * 120];
-    static lv_color_t buf2[SDL_HOR_RES * 120];
-    lv_disp_draw_buf_init(&draw_buf, buf1, buf2, SDL_HOR_RES * 120);
+    /* Display: v9 in-tree SDL driver (no lv_drivers). */
+    lv_display_t *disp = lv_sdl_window_create(SDL_HOR_RES, SDL_VER_RES);
+    if(!disp) {
+        fprintf(stderr, "prp-gui-host: SDL window create failed\n");
+        return 1;
+    }
+    if(SDL_ZOOM != 1) lv_sdl_window_set_zoom(disp, (float)SDL_ZOOM);
+    lv_obj_set_style_bg_opa(lv_display_get_screen_active(disp), LV_OPA_COVER, 0);
 
-    lv_disp_drv_t disp_drv;
-    lv_disp_drv_init(&disp_drv);
-    disp_drv.draw_buf = &draw_buf;
-    disp_drv.flush_cb = sdl_display_flush;
-    disp_drv.hor_res = SDL_HOR_RES;
-    disp_drv.ver_res = SDL_VER_RES;
-    lv_disp_t *disp = lv_disp_drv_register(&disp_drv);
-    lv_disp_set_bg_opa(disp, LV_OPA_COVER);
-
-    /* Input: mouse as touch */
-    lv_indev_drv_t indev_drv;
-    lv_indev_drv_init(&indev_drv);
-    indev_drv.type = LV_INDEV_TYPE_POINTER;
-    indev_drv.read_cb = sdl_mouse_read;
-    lv_indev_drv_register(&indev_drv);
+    /* Input: mouse as touch. */
+    lv_sdl_mouse_create();
 
     const char *envp = getenv("PRP_GUI_LOGO");
     const char *logo_paths[6];

@@ -377,7 +377,10 @@ static void why_overlay_show(void) {
          * caption/url labels were what busy-looped the flex layout). The cream
          * light colour + quiet-zone padding give the card look without a wrapper. */
         int qsz = clampi((w < h ? w : h) / 2, 150, 360);
-        lv_obj_t *qr = lv_qrcode_create(g_why_overlay, qsz, lv_color_hex(PK_BG), lv_color_hex(PK_CREAM));
+        lv_obj_t *qr = lv_qrcode_create(g_why_overlay);
+        lv_qrcode_set_size(qr, qsz);
+        lv_qrcode_set_dark_color(qr, lv_color_hex(PK_BG));
+        lv_qrcode_set_light_color(qr, lv_color_hex(PK_CREAM));
         lv_qrcode_update(qr, g_cfg.help_url, (uint32_t)strlen(g_cfg.help_url));
         lv_obj_set_style_bg_color(qr, lv_color_hex(PK_CREAM), 0);
         lv_obj_set_style_bg_opa(qr, LV_OPA_COVER, 0);
@@ -459,12 +462,10 @@ static void splash_show(void) {
         lv_obj_t *img = lv_img_create(g_splash);
         lv_img_set_src(img, g_logo_dsc);
         lv_img_set_antialias(img, true);
-        int ih = (int)g_logo_dsc->header.h;
         int target = clampi(h / 5, 80, 320);
-        uint32_t z = (ih > 0) ? (uint32_t)target * 256u / (uint32_t)ih : 256u;
-        if(z < 32u) z = 32u;
-        if(z > 1024u) z = 1024u;
-        lv_img_set_zoom(img, (uint16_t)z);
+        /* v9: explicit widget size + CONTAIN replaces v8's REAL size mode. */
+        lv_obj_set_size(img, target, target);
+        lv_image_set_inner_align(img, LV_IMAGE_ALIGN_CONTAIN);
     }
 
     lv_obj_t *eb = lv_label_create(g_splash);
@@ -573,23 +574,15 @@ void prp_ui_build(const prp_ui_cfg_t *cfg) {
     if(g_logo_dsc) {
         const int max_h = appbar_h - 6;
         const int max_w = clampi(inner_w / 3, 96, inner_w / 2);
-        const int iw = (int)g_logo_dsc->header.w;
-        const int ih = (int)g_logo_dsc->header.h;
-
-        uint32_t z = 256;
-        if(iw > 0 && ih > 0) {
-            uint32_t zx = (uint32_t)max_w * 256u / (uint32_t)iw;
-            uint32_t zy = (uint32_t)max_h * 256u / (uint32_t)ih;
-            z = zx < zy ? zx : zy;
-            if(z > 768u) z = 768u;
-            if(z < 64u) z = 64u;
-        }
 
         lv_obj_t *img = lv_img_create(appbar);
         lv_img_set_src(img, g_logo_dsc);
         lv_img_set_antialias(img, false);
-        lv_img_set_size_mode(img, LV_IMG_SIZE_MODE_REAL);
-        lv_img_set_zoom(img, (uint16_t)z);
+        /* LVGL 9: the object is sized explicitly and the image is fitted into
+         * it with CONTAIN. v8's separate "size mode" (REAL) no longer exists;
+         * lv_image_set_scale alone would keep the original widget size. */
+        lv_obj_set_size(img, max_w, max_h);
+        lv_image_set_inner_align(img, LV_IMAGE_ALIGN_CONTAIN);
         lv_obj_align(img, LV_ALIGN_LEFT_MID, appbar_pad, 0);
     }
 

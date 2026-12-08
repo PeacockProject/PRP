@@ -114,9 +114,11 @@ lv_img_dsc_t *prp_logo_load_png_rgb565(const char *path) {
         return NULL;
     }
     memset(d, 0, sizeof(*d));
-    d->header.cf = LV_IMG_CF_TRUE_COLOR;
+    d->header.magic = LV_IMAGE_HEADER_MAGIC;
+    d->header.cf = LV_COLOR_FORMAT_RGB565;
     d->header.w = (uint32_t)w;
     d->header.h = (uint32_t)h;
+    d->header.stride = (uint32_t)w * 2u;
     d->data_size = (uint32_t)(px * 2u);
     d->data = (const uint8_t *)rgb565;
     return d;

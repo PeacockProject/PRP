@@ -1,5 +1,6 @@
 // PRP fbdev backend for LVGL.
-// Supports LV_COLOR_DEPTH=16 (RGB565) and converts to common fb formats.
+// LVGL renders RGB565 (LV_COLOR_FORMAT_DEFAULT=RGB565, 16bpp); the flush converts
+// to the framebuffer's native 16/24/32-bpp layout.
 
 #include "prp_fbdev.h"
 
@@ -178,15 +179,18 @@ void prp_fbdev_clear(prp_fbdev_t *fb, uint16_t rgb565) {
 static int g_scale = 1;
 void prp_fbdev_set_scale(int factor) { g_scale = (factor < 1) ? 1 : factor; }
 
-void prp_fbdev_flush(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *color_p) {
+void prp_fbdev_flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map) {
     const prp_fbdev_t *fb = &g_fb;
+    /* v9 renders RGB565: reinterpret the draw buffer as native-order 16-bit
+     * pixels (lv_color16_t is a bitfield struct with no `.full` in 9.6). */
+    const uint16_t *color_p = (const uint16_t *)px_map;
     if(!fb->mem || fb->width == 0 || fb->height == 0) {
-        lv_disp_flush_ready(drv);
+        lv_display_flush_ready(disp);
         return;
     }
 
     if(area->x2 < 0 || area->y2 < 0 || area->x1 > (int32_t)fb->width - 1 || area->y1 > (int32_t)fb->height - 1) {
-        lv_disp_flush_ready(drv);
+        lv_display_flush_ready(disp);
         return;
     }
 
@@ -207,7 +211,7 @@ void prp_fbdev_flush(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *colo
                 int32_t fy = ly * s + sy;
                 if(fy >= (int32_t)fb->height) break;
                 for(int32_t lx = 0; lx < w; lx++) {
-                    const uint16_t c = color_p[lx].full;
+                    const uint16_t c = color_p[lx];
                     const uint32_t packed = (fb->bpp == 16) ? c : pack_pixel(fb, c);
                     int32_t fx0 = (x1 + lx) * s;
                     for(int sx = 0; sx < s; sx++) {
@@ -231,7 +235,7 @@ void prp_fbdev_flush(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *colo
             }
             color_p += w;
         }
-        lv_disp_flush_ready(drv);
+        lv_display_flush_ready(disp);
         return;
     }
 
@@ -243,7 +247,7 @@ void prp_fbdev_flush(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *colo
             memcpy(dst, (const void *)color_p, (size_t)w * 2u);
             color_p += w;
         }
-        lv_disp_flush_ready(drv);
+        lv_display_flush_ready(disp);
         return;
     }
 
@@ -254,13 +258,13 @@ void prp_fbdev_flush(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *colo
             if(!dst) break;
             uint32_t *dst32 = (uint32_t *)dst;
             for(int32_t x = 0; x < w; x++) {
-                // lv_color_t at 16bpp is a packed 16-bit value.
-                const uint16_t c = color_p[x].full;
+                // The draw buffer is RGB565: lv_color16_t is a packed 16-bit value.
+                const uint16_t c = color_p[x];
                 dst32[x] = pack_pixel(fb, c);
             }
             color_p += w;
         }
-        lv_disp_flush_ready(drv);
+        lv_display_flush_ready(disp);
         return;
     }
 
@@ -270,7 +274,7 @@ void prp_fbdev_flush(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *colo
             uint8_t *dst = row_ptr(fb, x1, y);
             if(!dst) break;
             for(int32_t x = 0; x < w; x++) {
-                const uint16_t c = color_p[x].full;
+                const uint16_t c = color_p[x];
                 const uint32_t p = pack_pixel(fb, c);
                 // This assumes packed 24bpp in the lower 24 bits.
                 dst[x * 3 + 0] = (uint8_t)(p & 0xFFu);
@@ -279,10 +283,10 @@ void prp_fbdev_flush(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *colo
             }
             color_p += w;
         }
-        lv_disp_flush_ready(drv);
+        lv_display_flush_ready(disp);
         return;
     }
 
     // Unsupported format: just mark flush complete.
-    lv_disp_flush_ready(drv);
+    lv_display_flush_ready(disp);
 }
