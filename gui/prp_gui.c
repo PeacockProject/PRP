@@ -20,8 +20,17 @@
 #include <time.h>
 #include <unistd.h>
 
+#if defined(PRP_BENCH) || defined(PRP_GUI_DIAG)
+#include <sys/resource.h>
+#endif
+
 #define LV_CONF_INCLUDE_SIMPLE 1
 #include "lvgl/lvgl.h"
+
+#ifdef PRP_BENCH
+LV_FONT_DECLARE(pk_serif_30);
+LV_FONT_DECLARE(pk_mono_20);
+#endif
 
 #include "lvgl/drivers/indev/lv_evdev.h"
 
@@ -53,7 +62,13 @@ static uint32_t g_panel_h = 0;
 
 static prp_wizard_cfg_t g_wiz;
 static prp_flavor_cfg_t g_flavor;
-static void launch_wizard(void) { prp_wizard_show(&g_wiz); }
+static const char *enumerate_install_targets(void);
+static void launch_wizard(void) {
+    // Defer the prp-targets scan until the wizard is opened: doing it before
+    // the first frame delayed the splash by seconds on device.
+    g_wiz.disks = enumerate_install_targets();
+    prp_wizard_show(&g_wiz);
+}
 static void launch_flavors(void) { prp_flavor_show(&g_flavor); }
 static void launch_network(void) {
     prp_net_ui_show((int)g_screen_w, (int)g_screen_h, g_scale_pct, NULL);
@@ -85,6 +100,14 @@ typedef struct {
 
 static prp_job_t g_job = {.fd = -1, .pid = -1, .running = false};
 
+#ifdef PRP_BENCH
+// Benchmark-only mode. Draw units are compile-time (LV_DRAW_SW_DRAW_UNIT_CNT);
+// tiles are runtime via lv_display_set_tile_cnt().
+static int g_bench_frames = 0;
+static int g_bench_scene = 0;   // 0 = full-screen repaint, 1 = small moving object
+static int g_bench_tiles = 0;
+#endif
+
 static void on_sig(int sig) {
     (void)sig;
     g_stop = 1;
@@ -95,6 +118,58 @@ static uint64_t now_ms(void) {
     memset(&ts, 0, sizeof(ts));
     (void)clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
+}
+
+static uint64_t now_us(void) {
+    struct timespec ts;
+    (void)clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u;
+}
+
+// On daisy the CPU cluster clock mux can stay parked on the 19.2 MHz crystal
+// after a deep idle exit while cpufreq still reports 2 GHz, making the whole
+// UI ~60x slower for seconds. Forbid the deep idle state (exit latency 270 us)
+// with a PM QoS DMA-latency constraint; WFI and normal idle remain available.
+static int g_qos_fd = -1;
+static void apply_idle_qos(void) {
+    if(getenv("PRP_GUI_NO_IDLE_QOS")) return;
+    int fd = open("/dev/cpu_dma_latency", O_WRONLY | O_CLOEXEC);
+    if(fd < 0) {
+        fprintf(stderr, "prp-gui: cpu_dma_latency unavailable: %s\n", strerror(errno));
+        return;
+    }
+    int32_t lat = 0;
+    if(write(fd, &lat, sizeof(lat)) != (ssize_t)sizeof(lat)) {
+        fprintf(stderr, "prp-gui: cpu_dma_latency write failed: %s\n", strerror(errno));
+        close(fd);
+        return;
+    }
+    g_qos_fd = fd;   // hold until exit so the constraint stays active
+    fprintf(stderr, "prp-gui: idle QoS cpu_dma_latency=0 (deep idle disabled)\n");
+}
+
+#ifdef PRP_GUI_DIAG
+// Wall time and process CPU time differ when the GUI is descheduled or blocked
+// in a syscall. The watchdog compares them to avoid blaming LVGL for neither.
+static uint64_t now_cpu_us(void) {
+    struct timespec ts;
+    (void)clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts);
+    return (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u;
+}
+
+static void now_faults(uint64_t *minflt, uint64_t *majflt) {
+    struct rusage ru;
+    (void)getrusage(RUSAGE_SELF, &ru);
+    if(minflt) *minflt = (uint64_t)ru.ru_minflt;
+    if(majflt) *majflt = (uint64_t)ru.ru_majflt;
+}
+#endif
+
+// Use real monotonic time instead of accumulating a fixed 5 ms per loop pass:
+// a slow render otherwise drags LVGL's clock behind wall time, so animations
+// and input timers fire late and then bunch up.
+static uint32_t tick_get_ms(void) {
+    return (uint32_t)now_ms();
 }
 
 static void start_cmd(const char *cmd) {
@@ -512,7 +587,10 @@ static void cfg_apply_env(prp_gui_cfg_t *cfg) {
 }
 
 static void usage(const char *argv0) {
-    fprintf(stderr, "usage: %s [--config PATH] [--fbdev PATH] [--input PATH] [--scale PCT]\\n", argv0);
+    fprintf(stderr, "usage: %s [--config PATH] [--fbdev PATH] [--input PATH] [--scale PCT]\n", argv0);
+#ifdef PRP_BENCH
+    fprintf(stderr, "  bench: [--bench] [--bench-frames N] [--bench-scene large|small] [--tiles N]\n");
+#endif
 }
 
 /* Build the "INSTALL TO" dropdown options ("a\nb\nc") by running prp-targets,
@@ -540,10 +618,205 @@ static const char *enumerate_install_targets(void) {
     return buf;
 }
 
+#ifdef PRP_BENCH
+static int cmp_u64(const void *a, const void *b) {
+    uint64_t va = *(const uint64_t *)a, vb = *(const uint64_t *)b;
+    return (va > vb) - (va < vb);
+}
+
+static uint64_t pct_u64(const uint64_t *v, int n, int p) {
+    if(n <= 0) return 0;
+    int idx = (p * (n - 1)) / 100;
+    return v[idx];
+}
+
+static double avg_u64(const uint64_t *v, int n) {
+    if(n <= 0) return 0.0;
+    uint64_t sum = 0;
+    for(int i = 0; i < n; i++) sum += v[i];
+    return (double)sum / (double)n;
+}
+
+static long proc_vm_kb(const char *key) {
+    FILE *f = fopen("/proc/self/status", "r");
+    if(!f) return -1;
+    char line[256];
+    long val = -1;
+    size_t klen = strlen(key);
+    while(fgets(line, sizeof(line), f)) {
+        if(strncmp(line, key, klen) == 0) {
+            char *p = line + klen;
+            while(*p == ' ' || *p == '\t') p++;
+            val = atol(p);
+            break;
+        }
+    }
+    fclose(f);
+    return val;
+}
+
+static void bench_report(const char *scene, int frames, uint64_t first_frame_ms,
+                         uint64_t wall_us, uint64_t flush_calls, uint64_t pixels,
+                         const uint64_t *total, const uint64_t *render,
+                         const uint64_t *flush, uint32_t tiles) {
+    qsort((void *)total, (size_t)frames, sizeof(uint64_t), cmp_u64);
+    qsort((void *)render, (size_t)frames, sizeof(uint64_t), cmp_u64);
+    qsort((void *)flush, (size_t)frames, sizeof(uint64_t), cmp_u64);
+
+    struct rusage ru;
+    memset(&ru, 0, sizeof(ru));
+    (void)getrusage(RUSAGE_SELF, &ru);
+    double cpu_ms = (double)ru.ru_utime.tv_sec * 1000.0 + (double)ru.ru_utime.tv_usec / 1000.0 +
+                    (double)ru.ru_stime.tv_sec * 1000.0 + (double)ru.ru_stime.tv_usec / 1000.0;
+
+    char report[4096];
+    int off = snprintf(report, sizeof(report),
+        "BENCH scene=%s frames=%d units=%d tiles=%u os=%d\n"
+        "BENCH first_frame_ms=%llu wall_ms=%.1f fps=%.2f\n"
+        "BENCH total_ms avg=%.2f p50=%.2f p95=%.2f max=%.2f\n"
+        "BENCH render_ms avg=%.2f p50=%.2f p95=%.2f max=%.2f\n"
+        "BENCH flush_ms avg=%.2f p50=%.2f p95=%.2f max=%.2f\n"
+        "BENCH flushes/frame=%.2f pixels/frame=%.0f cpu_ms=%.1f rss_kb=%ld hwm_kb=%ld\n",
+        scene, frames, LV_DRAW_SW_DRAW_UNIT_CNT, (unsigned)tiles, (int)LV_USE_OS,
+        (unsigned long long)first_frame_ms,
+        (double)wall_us / 1000.0, (double)frames * 1000000.0 / (double)(wall_us ? wall_us : 1),
+        avg_u64(total, frames) / 1000.0, (double)pct_u64(total, frames, 50) / 1000.0,
+        (double)pct_u64(total, frames, 95) / 1000.0, (double)pct_u64(total, frames, 100) / 1000.0,
+        avg_u64(render, frames) / 1000.0, (double)pct_u64(render, frames, 50) / 1000.0,
+        (double)pct_u64(render, frames, 95) / 1000.0, (double)pct_u64(render, frames, 100) / 1000.0,
+        avg_u64(flush, frames) / 1000.0, (double)pct_u64(flush, frames, 50) / 1000.0,
+        (double)pct_u64(flush, frames, 95) / 1000.0, (double)pct_u64(flush, frames, 100) / 1000.0,
+        (double)flush_calls / (double)frames, (double)pixels / (double)frames,
+        cpu_ms, proc_vm_kb("VmRSS:"), proc_vm_kb("VmHWM:"));
+    if(off < 0) off = 0;
+    if(off >= (int)sizeof(report)) off = (int)sizeof(report) - 1;
+
+    fputs(report, stderr);
+    fflush(stderr);
+
+    FILE *f = fopen("/tmp/prp-bench.log", "a");
+    if(f) {
+        fputs(report, f);
+        fputc('\n', f);
+        fflush(f);
+        fsync(fileno(f));
+        fclose(f);
+    }
+}
+
+static int prp_bench_run(lv_display_t *disp, uint64_t first_frame_ms) {
+    const int warmup = 20;
+    int n = g_bench_frames;
+    if(n <= 0) n = 600;
+
+    lv_obj_t *overlay = lv_obj_create(lv_scr_act());
+    lv_obj_set_size(overlay, (int32_t)g_screen_w, (int32_t)g_screen_h);
+    lv_obj_set_pos(overlay, 0, 0);
+    lv_obj_set_style_radius(overlay, 0, 0);
+    lv_obj_set_style_border_width(overlay, 0, 0);
+    lv_obj_set_style_pad_all(overlay, 0, 0);
+    lv_obj_set_style_bg_color(overlay, lv_color_hex(0x0B1220), 0);
+    lv_obj_set_style_bg_opa(overlay, LV_OPA_COVER, 0);
+    lv_obj_remove_flag(overlay, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t *title = lv_label_create(overlay);
+    lv_label_set_text(title, "PRP RECOVERY");
+    lv_obj_set_style_text_font(title, &pk_serif_30, 0);
+    lv_obj_set_style_text_color(title, lv_color_hex(0xF2EAD3), 0);
+    lv_obj_set_pos(title, 24, 20);
+
+    lv_obj_t *sub = lv_label_create(overlay);
+    lv_label_set_text(sub, "render benchmark");
+    lv_obj_set_style_text_font(sub, &pk_mono_20, 0);
+    lv_obj_set_style_text_color(sub, lv_color_hex(0x7FE3D4), 0);
+    lv_obj_set_pos(sub, 24, 78);
+
+    static const uint32_t colors[6] = {
+        0x123040, 0x1D3A2A, 0x3A2418, 0x2A1D3A, 0x102A3A, 0x33201C
+    };
+    for(int i = 0; i < 6; i++) {
+        lv_obj_t *card = lv_obj_create(overlay);
+        lv_obj_set_size(card, 156, 110);
+        lv_obj_set_pos(card, 24 + (i % 3) * 168, 150 + (i / 3) * 132);
+        lv_obj_set_style_radius(card, 10, 0);
+        lv_obj_set_style_border_width(card, 2, 0);
+        lv_obj_set_style_border_color(card, lv_color_hex(0x2A4A55), 0);
+        lv_obj_set_style_bg_color(card, lv_color_hex(colors[i]), 0);
+        lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
+        lv_obj_remove_flag(card, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_t *lbl = lv_label_create(card);
+        lv_label_set_text(lbl, "render");
+        lv_obj_set_style_text_font(lbl, &pk_mono_20, 0);
+        lv_obj_set_style_text_color(lbl, lv_color_hex(0xF2EAD3), 0);
+        lv_obj_center(lbl);
+    }
+
+    lv_obj_t *marker = lv_obj_create(overlay);
+    lv_obj_set_size(marker, 56, 56);
+    lv_obj_set_pos(marker, 40, 620);
+    lv_obj_set_style_radius(marker, 28, 0);
+    lv_obj_set_style_border_width(marker, 0, 0);
+    lv_obj_set_style_bg_color(marker, lv_color_hex(0xFF5A36), 0);
+    lv_obj_set_style_bg_opa(marker, LV_OPA_COVER, 0);
+    lv_obj_remove_flag(marker, LV_OBJ_FLAG_SCROLLABLE);
+
+    uint64_t *total = (uint64_t *)calloc((size_t)n, sizeof(uint64_t));
+    uint64_t *render = (uint64_t *)calloc((size_t)n, sizeof(uint64_t));
+    uint64_t *flush = (uint64_t *)calloc((size_t)n, sizeof(uint64_t));
+    if(!total || !render || !flush) {
+        fprintf(stderr, "prp-gui: bench out of memory\n");
+        free(total); free(render); free(flush);
+        return 1;
+    }
+
+    uint64_t flush_calls = 0, pixels = 0;
+    uint64_t wall_start = now_us();
+    for(int i = 0; i < warmup + n; i++) {
+        if(g_bench_scene == 1) {
+            int span = (int)g_screen_w - 56 - 40;
+            int x = 40 + (i * 7) % (span > 0 ? span : 1);
+            lv_obj_set_pos(marker, x, 620);
+            lv_obj_invalidate(marker);
+        } else {
+            lv_obj_set_style_bg_color(overlay,
+                                      lv_color_hex((i & 1) ? 0x0B1220 : 0x16283A), 0);
+            lv_obj_invalidate(overlay);
+        }
+
+        uint64_t t0 = now_us();
+        prp_fbdev_stats_reset();
+        lv_refr_now(disp);
+        uint64_t t1 = now_us();
+
+        prp_fbdev_stats_t st;
+        prp_fbdev_stats_get(&st);
+        if(i >= warmup) {
+            int k = i - warmup;
+            total[k] = t1 - t0;
+            flush[k] = st.us_total;
+            render[k] = (t1 - t0) > st.us_total ? (t1 - t0 - st.us_total) : 0;
+            flush_calls += st.calls;
+            pixels += st.pixels;
+        }
+    }
+    uint64_t wall_us = now_us() - wall_start;
+
+    bench_report(g_bench_scene == 1 ? "small" : "large", n, first_frame_ms,
+                 wall_us, flush_calls, pixels, total, render, flush,
+                 lv_display_get_tile_cnt(disp));
+
+    free(total);
+    free(render);
+    free(flush);
+    return 0;
+}
+#endif
+
 int main(int argc, char **argv) {
     /* posix_spawn children inherit PATH; set it once before any render threads
      * start. The fork child must not call setenv itself. */
     setenv("PATH", "/sbin:/bin:/usr/sbin:/usr/bin", 1);
+    apply_idle_qos();
     signal(SIGINT, on_sig);
     signal(SIGTERM, on_sig);
 
@@ -571,6 +844,16 @@ int main(int argc, char **argv) {
             snprintf(cfg.input, sizeof(cfg.input), "%s", argv[++i]);
         } else if(strcmp(argv[i], "--scale") == 0 && i + 1 < argc) {
             cfg.scale_pct = atoi(argv[++i]);
+#ifdef PRP_BENCH
+        } else if(strcmp(argv[i], "--bench") == 0) {
+            if(g_bench_frames <= 0) g_bench_frames = 600;
+        } else if(strcmp(argv[i], "--bench-frames") == 0 && i + 1 < argc) {
+            g_bench_frames = atoi(argv[++i]);
+        } else if(strcmp(argv[i], "--bench-scene") == 0 && i + 1 < argc) {
+            g_bench_scene = strcmp(argv[++i], "small") == 0 ? 1 : 0;
+        } else if(strcmp(argv[i], "--tiles") == 0 && i + 1 < argc) {
+            g_bench_tiles = atoi(argv[++i]);
+#endif
         } else {
             usage(argv[0]);
             return 2;
@@ -583,6 +866,7 @@ int main(int argc, char **argv) {
     g_pwr_code = cfg.power_code;
 
     lv_init();
+    lv_tick_set_cb(tick_get_ms);
     prp_fbdev_t fb;
     if(!prp_fbdev_init(&fb, cfg.fbdev)) {
         fprintf(stderr, "prp-gui: fbdev init failed (%s)\n", cfg.fbdev);
@@ -630,6 +914,12 @@ int main(int argc, char **argv) {
         fprintf(stderr, "prp-gui: display create failed\n");
         return 1;
     }
+#ifdef PRP_BENCH
+    if(g_bench_tiles > 0) {
+        lv_display_set_tile_cnt(disp, (uint32_t)g_bench_tiles);
+        fprintf(stderr, "prp-gui: bench tiles=%u\n", (unsigned)lv_display_get_tile_cnt(disp));
+    }
+#endif
     lv_display_set_flush_cb(disp, prp_fbdev_flush);
     lv_display_set_buffers(disp, buf1, buf2,
                            (uint32_t)(buf_px * sizeof(lv_color16_t)),
@@ -744,7 +1034,7 @@ int main(int argc, char **argv) {
     g_wiz.device_name = "this device";
     g_wiz.device_codename = "";
     g_wiz.flavors = "Arch\nDebian\nAlpine";
-    g_wiz.disks = enumerate_install_targets();   /* real partitions via prp-targets */
+    g_wiz.disks = "";   /* enumerated when the wizard opens, not before first paint */
     g_wiz.wifi_ssids = "(Wi-Fi scan coming soon)";   /* prp-net wires real scanning */
     /* The wizard fetches the flavor list from genmirror's blueprint index (verified). */
     g_wiz.blueprint_pubkey = "/etc/feather/genmirror.pub";
@@ -771,12 +1061,115 @@ int main(int argc, char **argv) {
     ui_cfg.on_install = launch_wizard;
     ui_cfg.on_network = launch_network;
     ui_cfg.on_flavors = launch_flavors;
+    uint64_t boot_start_us = now_us();
     prp_ui_build(&ui_cfg);
     // Force an initial full-screen redraw even if LVGL decides the invalid area is smaller.
     lv_obj_invalidate(lv_scr_act());
     lv_refr_now(disp);
+    uint64_t first_frame_ms = (now_us() - boot_start_us) / 1000;
+
+#ifdef PRP_BENCH
+    if(g_bench_frames > 0) {
+        int rc = prp_bench_run(disp, first_frame_ms);
+        prp_fbdev_deinit(&fb);
+        return rc;
+    }
+#endif
+
+    // Optional main-loop watchdog: PRP_GUI_STATS=1 logs multi-second freezes and
+    // slow render passes with enough context to tell them apart.
+    const bool stats = getenv("PRP_GUI_STATS") != NULL;
+#ifdef PRP_GUI_DIAG
+    const char *stress_env = getenv("PRP_GUI_STRESS_MS");
+    uint64_t stress_ms = stress_env ? (uint64_t)strtoul(stress_env, NULL, 10) : 0;
+    uint64_t stress_last = now_us();
+    const char *swipe_env = getenv("PRP_GUI_STRESS_SWIPE_MS");
+    uint64_t swipe_ms = swipe_env ? (uint64_t)strtoul(swipe_env, NULL, 10) : 0;
+    uint64_t swipe_last = now_us();
+    // A real reproduction idles for a minute, then the first input causes a
+    // full repaint. Continuous stress never lets the machine settle, so allow
+    // a long quiet gap before each full-screen invalidate.
+    const char *idle_env = getenv("PRP_GUI_STRESS_IDLE_MS");
+    uint64_t idle_ms = idle_env ? (uint64_t)strtoull(idle_env, NULL, 10) : 0;
+    uint64_t idle_next_us = now_us() + idle_ms * 1000u;
+    if(idle_ms) {
+        fprintf(stderr, "prp-gui: stress idle-invalidate every %llu ms\n",
+                (unsigned long long)idle_ms);
+    }
+    // After each idle period, optionally run a burst of tileview swipes, the
+    // same full-content animation load a user produces.
+    const char *burst_env = getenv("PRP_GUI_STRESS_IDLE_SWIPE_MS");
+    uint64_t burst_ms = burst_env ? (uint64_t)strtoull(burst_env, NULL, 10) : 0;
+    const char *burst_iv_env = getenv("PRP_GUI_STRESS_IDLE_SWIPE_IV_MS");
+    uint64_t burst_iv_ms = burst_iv_env ? (uint64_t)strtoull(burst_iv_env, NULL, 10) : 600;
+    if(burst_ms && burst_iv_ms == 0) burst_iv_ms = 600;
+    uint64_t burst_until_us = 0, burst_next_us = 0;
+    if(burst_ms) {
+        fprintf(stderr, "prp-gui: stress idle-swipe burst %llu ms every %llu ms\n",
+                (unsigned long long)burst_ms, (unsigned long long)burst_iv_ms);
+    }
+#endif
+    uint64_t stat_prev_start = now_us();
+    uint64_t stat_window = stat_prev_start;
+    uint64_t stat_handler_max = 0;
+    uint64_t stat_slow = 0;
+    uint64_t stat_stalls = 0;
+#ifdef PRP_GUI_DIAG
+    uint64_t stat_handler_cpu_max = 0;
+    uint64_t stat_handler_cpu_sum = 0;
+    uint64_t stat_flush_max = 0;
+    uint64_t stat_flush_sum = 0;
+    uint64_t stat_flush_calls = 0;
+    uint64_t stat_flush_px = 0;
+    uint64_t stat_minflt = 0;
+    uint64_t stat_majflt = 0;
+#endif
 
     while(!g_stop) {
+#ifdef PRP_GUI_DIAG
+        prp_fbdev_diag_idle_probe();
+        if(idle_ms) {
+            uint64_t st = now_us();
+            if(st >= idle_next_us) {
+                fprintf(stderr, "prp-gui: stress idle-invalidate t=%llu idle=%llu ms\n",
+                        (unsigned long long)(st / 1000), (unsigned long long)idle_ms);
+                lv_obj_invalidate(lv_screen_active());
+                idle_next_us = st + idle_ms * 1000u;
+                if(burst_ms) {
+                    burst_until_us = st + burst_ms * 1000u;
+                    burst_next_us = st;
+                }
+            }
+        }
+        if(burst_ms) {
+            uint64_t st = now_us();
+            if(st < burst_until_us && st >= burst_next_us) {
+                fprintf(stderr, "prp-gui: stress idle-swipe t=%llu\n",
+                        (unsigned long long)(st / 1000));
+                prp_ui_stress_swipe();
+                burst_next_us = st + burst_iv_ms * 1000u;
+            }
+        }
+        if(stress_ms) {
+            uint64_t st = now_us();
+            if(st - stress_last >= stress_ms * 1000u) {
+                stress_last = st;
+                fprintf(stderr, "prp-gui: stress invalidate t=%llu\n",
+                        (unsigned long long)(st / 1000));
+                lv_obj_invalidate(lv_screen_active());
+            }
+        }
+        if(swipe_ms) {
+            uint64_t st = now_us();
+            if(st - swipe_last >= swipe_ms * 1000u) {
+                swipe_last = st;
+                fprintf(stderr, "prp-gui: stress swipe t=%llu\n",
+                        (unsigned long long)(st / 1000));
+                prp_ui_stress_swipe();
+            }
+        }
+#endif
+        uint64_t iter_start = stats ? now_us() : 0;
         try_late_touch_attach();
         power_key_poll();
         if(g_job.running && g_job.fd >= 0) {
@@ -808,8 +1201,98 @@ int main(int argc, char **argv) {
                 break;
             }
         }
-        lv_tick_inc(5);
+        prp_ui_log_tick();
+        uint64_t h0 = stats ? now_us() : 0;
+#ifdef PRP_GUI_DIAG
+        uint64_t c0 = stats ? now_cpu_us() : 0;
+        uint64_t mf0 = 0, jf0 = 0;
+        if(stats) now_faults(&mf0, &jf0);
+        if(stats) prp_fbdev_diag_reset();
+#endif
         lv_timer_handler();
+        uint64_t h1 = stats ? now_us() : 0;
+#ifdef PRP_GUI_DIAG
+        uint64_t c1 = stats ? now_cpu_us() : 0;
+        uint64_t mf1 = 0, jf1 = 0;
+        if(stats) now_faults(&mf1, &jf1);
+#endif
+        if(stats) {
+            uint64_t handler_us = h1 - h0;
+#ifdef PRP_GUI_DIAG
+            uint64_t handler_cpu_us = c1 - c0;
+            uint64_t handler_minflt = mf1 - mf0;
+            uint64_t handler_majflt = jf1 - jf0;
+            uint64_t flush_max = 0, flush_sum = 0, flush_calls = 0, flush_px = 0;
+            prp_fbdev_diag_get(&flush_max, &flush_sum, &flush_calls, &flush_px);
+            if(handler_cpu_us > stat_handler_cpu_max) stat_handler_cpu_max = handler_cpu_us;
+            stat_handler_cpu_sum += handler_cpu_us;
+            if(flush_max > stat_flush_max) stat_flush_max = flush_max;
+            stat_flush_sum += flush_sum;
+            stat_flush_calls += flush_calls;
+            stat_flush_px += flush_px;
+            stat_minflt += handler_minflt;
+            stat_majflt += handler_majflt;
+            if(handler_us > 100000) {
+                fprintf(stderr,
+                        "prp-gui: slow handler t=%llu wall=%llu ms cpu=%llu ms flush_max=%llu ms flush_sum=%llu ms calls=%llu px=%llu minflt=%llu majflt=%llu\n",
+                        (unsigned long long)(h1 / 1000),
+                        (unsigned long long)(handler_us / 1000),
+                        (unsigned long long)(handler_cpu_us / 1000),
+                        (unsigned long long)(flush_max / 1000),
+                        (unsigned long long)(flush_sum / 1000),
+                        (unsigned long long)flush_calls,
+                        (unsigned long long)flush_px,
+                        (unsigned long long)handler_minflt,
+                        (unsigned long long)handler_majflt);
+            }
+#endif
+            if(handler_us > stat_handler_max) stat_handler_max = handler_us;
+            if(handler_us > 20000) stat_slow++;
+            uint64_t gap = iter_start - stat_prev_start;
+            stat_prev_start = iter_start;
+            if(gap > 100000) {
+                stat_stalls++;
+                fprintf(stderr, "prp-gui: stall %llu ms (job=%d)\n",
+                        (unsigned long long)(gap / 1000), g_job.running ? 1 : 0);
+            }
+            if(h1 - stat_window >= 2000000) {
+#ifdef PRP_GUI_DIAG
+                fprintf(stderr,
+                        "prp-gui: stats t=%llu handler_max=%llu ms cpu_max=%llu ms slow=%llu stalls=%llu flush_max=%llu ms flush_sum=%llu ms flush_calls=%llu flush_px=%llu cpu_sum=%llu ms minflt=%llu majflt=%llu\n",
+                        (unsigned long long)(h1 / 1000),
+                        (unsigned long long)(stat_handler_max / 1000),
+                        (unsigned long long)(stat_handler_cpu_max / 1000),
+                        (unsigned long long)stat_slow,
+                        (unsigned long long)stat_stalls,
+                        (unsigned long long)(stat_flush_max / 1000),
+                        (unsigned long long)(stat_flush_sum / 1000),
+                        (unsigned long long)stat_flush_calls,
+                        (unsigned long long)stat_flush_px,
+                        (unsigned long long)(stat_handler_cpu_sum / 1000),
+                        (unsigned long long)stat_minflt,
+                        (unsigned long long)stat_majflt);
+#else
+                fprintf(stderr, "prp-gui: stats handler_max=%llu ms slow=%llu stalls=%llu\n",
+                        (unsigned long long)(stat_handler_max / 1000),
+                        (unsigned long long)stat_slow,
+                        (unsigned long long)stat_stalls);
+#endif
+                stat_window = h1;
+                stat_handler_max = 0;
+                stat_slow = 0;
+                stat_stalls = 0;
+#ifdef PRP_GUI_DIAG
+                stat_handler_cpu_max = 0;
+                stat_handler_cpu_sum = 0;
+                stat_flush_max = 0;
+                stat_flush_sum = 0;
+                stat_flush_calls = 0;
+                stat_flush_px = 0;
+                stat_minflt = 0;
+                stat_majflt = 0;
+#endif
+            }
+        }
         usleep(5000);
     }
 

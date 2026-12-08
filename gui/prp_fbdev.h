@@ -39,6 +39,29 @@ void prp_fbdev_clear(prp_fbdev_t *fb, uint16_t rgb565);
 
 void prp_fbdev_flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map);
 
+#ifdef PRP_BENCH
+typedef struct {
+    uint64_t calls;       // flush callbacks (partial-buffer areas)
+    uint64_t us_total;    // time spent inside all flush callbacks
+    uint64_t us_max;
+    uint64_t pixels;      // panel pixels written (after upscale)
+} prp_fbdev_stats_t;
+
+void prp_fbdev_stats_reset(void);
+void prp_fbdev_stats_get(prp_fbdev_stats_t *out);
+#endif
+
+#ifdef PRP_GUI_DIAG
+// Reset before lv_timer_handler(), read after it, to attribute a slow handler
+// pass to framebuffer flushes rather than rendering/input/scheduling.
+void prp_fbdev_diag_reset(void);
+void prp_fbdev_diag_get(uint64_t *max_us, uint64_t *sum_us, uint64_t *calls,
+                        uint64_t *px);
+// Optional PRP_GUI_PROBE_IDLE_MS probe: samples the core clock while idle and
+// dumps clocks if it has collapsed.
+void prp_fbdev_diag_idle_probe(void);
+#endif
+
 // Set an integer upscale factor: LVGL renders at a logical resolution and the
 // flush writes each logical pixel as a factor×factor block to the panel. 1 = none.
 void prp_fbdev_set_scale(int factor);

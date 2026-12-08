@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 #include <unistd.h>
 #include <fcntl.h>
@@ -210,6 +211,8 @@ bp_blueprint *bp_load(const char *path, char *errbuf, size_t errbufsz) {
 		bp->archive_url    = tstr(arch, "url");
 		bp->archive_sha256 = tstr(arch, "sha256");
 	}
+	toml_table_t *cat = toml_table_in(root, "catalog");
+	if (cat) bp->catalog_file = tstr(cat, "file");
 	toml_table_t *caps = toml_table_in(root, "capabilities");
 	if (caps) {
 		int cn = 0;
@@ -236,6 +239,8 @@ bp_blueprint *bp_load(const char *path, char *errbuf, size_t errbufsz) {
 			s->title       = tstr(stab, "title");
 			s->description = tstr(stab, "description");
 			s->when        = tstr(stab, "when");
+			toml_datum_t hd = toml_bool_in(stab, "hidden");
+			s->hidden = hd.ok ? hd.u.b : 0;
 			s->action        = tstr(stab, "action");
 			s->action_script = tstr(stab, "action_script");
 			if (!s->action_script) s->action_script = tstr(stab, "script"); /* declarative form */
@@ -270,6 +275,7 @@ bp_blueprint *bp_load(const char *path, char *errbuf, size_t errbufsz) {
 					f->placeholder = tstr(ft, "placeholder");
 					f->validate    = tstr(ft, "validate");
 					f->when        = tstr(ft, "when");
+					f->catalog     = tstr(ft, "catalog");
 					char *ty = tstr(ft, "type");
 					f->type = field_type(ty);
 					free(ty);
@@ -311,7 +317,7 @@ void bp_free(bp_blueprint *bp) {
 		for (size_t j = 0; j < s->n_fields; j++) {
 			bp_field *f = &s->fields[j];
 			free(f->key); free(f->label); free(f->options); free(f->def);
-			free(f->placeholder); free(f->validate); free(f->when);
+			free(f->placeholder); free(f->validate); free(f->when); free(f->catalog);
 			for (size_t k = 0; k < f->n_option_reqs; k++) {
 				free(f->option_reqs[k].option);
 				free(f->option_reqs[k].capability);
@@ -322,12 +328,447 @@ void bp_free(bp_blueprint *bp) {
 	}
 	free(bp->stages); free(bp->kind); free(bp->flavor); free(bp->title);
 	free(bp->archive_url); free(bp->archive_sha256);
+	free(bp->catalog_file);
+	bp_catalog_free(bp->catalog);
 	for (size_t i = 0; i < bp->n_capabilities; i++) {
 		free(bp->capabilities[i].name);
 		free(bp->capabilities[i].probe);
 	}
 	free(bp->capabilities);
 	free(bp);
+}
+
+/* ---- shared catalog ---- */
+static char *join_space(toml_array_t *arr) {
+	int n = toml_array_nelem(arr);
+	size_t cap = 1, len = 0;
+	char *out = malloc(cap);
+	out[0] = '\0';
+	for (int i = 0; i < n; i++) {
+		toml_datum_t d = toml_string_at(arr, i);
+		if (!d.ok) continue;
+		size_t dl = strlen(d.u.s);
+		out = realloc(out, len + dl + 2);
+		if (len) out[len++] = ' ';
+		memcpy(out + len, d.u.s, dl);
+		len += dl;
+		out[len] = '\0';
+		free(d.u.s);
+	}
+	return out;
+}
+
+static void parse_pkg_table(toml_table_t *t, bp_flavor_packages **out, size_t *n) {
+	if (!t) return;
+	int count = 0;
+	for (int i = 0; toml_key_in(t, i); i++) count++;
+	if (count <= 0) return;
+	*out = calloc((size_t)count, sizeof **out);
+	for (int i = 0; ; i++) {
+		const char *k = toml_key_in(t, i);
+		if (!k) break;
+		toml_array_t *arr = toml_array_in(t, k);
+		if (!arr) continue;
+		bp_flavor_packages *p = &(*out)[(*n)++];
+		p->flavor = xdup(k);
+		p->packages = join_space(arr);
+	}
+}
+
+static void parse_value_table(toml_table_t *t, bp_flavor_value **out, size_t *n) {
+	if (!t) return;
+	int count = 0;
+	for (int i = 0; toml_key_in(t, i); i++) count++;
+	if (count <= 0) return;
+	*out = calloc((size_t)count, sizeof **out);
+	for (int i = 0; ; i++) {
+		const char *k = toml_key_in(t, i);
+		if (!k) break;
+		char *v = tstr(t, k);
+		if (!v) continue;
+		bp_flavor_value *fv = &(*out)[(*n)++];
+		fv->flavor = xdup(k);
+		fv->value = v;
+	}
+}
+
+static void parse_requires(toml_table_t *et, bp_catalog_entry *e) {
+	toml_array_t *req = toml_array_in(et, "requires");
+	if (!req) return;
+	int rn = toml_array_nelem(req);
+	e->requires = calloc(rn > 0 ? (size_t)rn : 1, sizeof(char *));
+	for (int i = 0; i < rn; i++) {
+		toml_datum_t d = toml_string_at(req, i);
+		if (d.ok) e->requires[e->n_requires++] = d.u.s;
+	}
+}
+
+static void catalog_entry_parse(toml_table_t *et, bp_catalog_entry *e) {
+	e->id      = tstr(et, "id");
+	e->label   = tstr(et, "label");
+	e->session = tstr(et, "session");
+	e->preview = tstr(et, "preview");
+	toml_datum_t mb = toml_bool_in(et, "mobile");
+	e->mobile = mb.ok ? mb.u.b : 0;
+	parse_requires(et, e);
+	parse_pkg_table(toml_table_in(et, "packages"), &e->packages, &e->n_packages);
+	parse_pkg_table(toml_table_in(et, "native"), &e->native, &e->n_native);
+	parse_pkg_table(toml_table_in(et, "fallback"), &e->fallback, &e->n_fallback);
+	parse_value_table(toml_table_in(et, "service"), &e->service, &e->n_service);
+	parse_value_table(toml_table_in(et, "binary"), &e->binary, &e->n_binary);
+}
+
+static void catalog_entry_free(bp_catalog_entry *e) {
+	free(e->id); free(e->label); free(e->session); free(e->preview);
+	for (size_t i = 0; i < e->n_requires; i++) free(e->requires[i]);
+	free(e->requires);
+	for (size_t i = 0; i < e->n_packages; i++) {
+		free(e->packages[i].flavor); free(e->packages[i].packages);
+	}
+	free(e->packages);
+	for (size_t i = 0; i < e->n_native; i++) {
+		free(e->native[i].flavor); free(e->native[i].packages);
+	}
+	free(e->native);
+	for (size_t i = 0; i < e->n_fallback; i++) {
+		free(e->fallback[i].flavor); free(e->fallback[i].packages);
+	}
+	free(e->fallback);
+	for (size_t i = 0; i < e->n_service; i++) {
+		free(e->service[i].flavor); free(e->service[i].value);
+	}
+	free(e->service);
+	for (size_t i = 0; i < e->n_binary; i++) {
+		free(e->binary[i].flavor); free(e->binary[i].value);
+	}
+	free(e->binary);
+}
+
+bp_catalog *bp_catalog_load(const char *path, char *err, size_t errsz) {
+	FILE *fp = fopen(path, "r");
+	if (!fp) { snprintf(err, errsz, "cannot open %s", path); return NULL; }
+	char terr[200];
+	toml_table_t *root = toml_parse_file(fp, terr, sizeof terr);
+	fclose(fp);
+	if (!root) { snprintf(err, errsz, "parse %s: %s", path, terr); return NULL; }
+
+	bp_catalog *c = calloc(1, sizeof *c);
+	toml_datum_t sd = toml_int_in(root, "schema");
+	c->schema = sd.ok ? (int)sd.u.i : 0;
+	c->id = tstr(root, "id");
+	toml_array_t *arr = toml_array_in(root, "desktop");
+	if (arr) {
+		int n = toml_array_nelem(arr);
+		c->desktops = calloc(n > 0 ? (size_t)n : 1, sizeof *c->desktops);
+		for (int i = 0; i < n; i++) {
+			toml_table_t *et = toml_table_at(arr, i);
+			if (!et) continue;
+			catalog_entry_parse(et, &c->desktops[c->n_desktops++]);
+		}
+	}
+	arr = toml_array_in(root, "login");
+	if (arr) {
+		int n = toml_array_nelem(arr);
+		c->logins = calloc(n > 0 ? (size_t)n : 1, sizeof *c->logins);
+		for (int i = 0; i < n; i++) {
+			toml_table_t *et = toml_table_at(arr, i);
+			if (!et) continue;
+			catalog_entry_parse(et, &c->logins[c->n_logins++]);
+		}
+	}
+	toml_free(root);
+
+	if (c->schema != 1) {
+		snprintf(err, errsz, "%s: unsupported catalog schema %d", path, c->schema);
+		bp_catalog_free(c);
+		return NULL;
+	}
+	return c;
+}
+
+void bp_catalog_free(bp_catalog *c) {
+	if (!c) return;
+	for (size_t i = 0; i < c->n_desktops; i++) catalog_entry_free(&c->desktops[i]);
+	free(c->desktops);
+	for (size_t i = 0; i < c->n_logins; i++) catalog_entry_free(&c->logins[i]);
+	free(c->logins);
+	free(c->id);
+	free(c);
+}
+
+const bp_catalog_entry *bp_catalog_lookup(const bp_catalog *c, const char *kind,
+                                          const char *label) {
+	if (!c || !kind || !label) return NULL;
+	const bp_catalog_entry *list = NULL;
+	size_t n = 0;
+	if (!strcmp(kind, "desktop")) { list = c->desktops; n = c->n_desktops; }
+	else if (!strcmp(kind, "login")) { list = c->logins; n = c->n_logins; }
+	else return NULL;
+	for (size_t i = 0; i < n; i++)
+		if (list[i].label && !strcmp(list[i].label, label)) return &list[i];
+	return NULL;
+}
+
+/* Resolve a stored answer that may be a label ("KDE Plasma"), a stable id ("kde-plasma"), or a
+ * helper session ("plasma"). The builder's legacy choices use the id/session spelling, while the
+ * UI stores the label; accepting all three keeps --apply, the wizard, and the builder consistent. */
+static const bp_catalog_entry *catalog_entry_for_answer(const bp_catalog *c, const char *kind,
+                                                        const char *value) {
+	if (!c || !kind || !value || !*value) return NULL;
+	const bp_catalog_entry *list = NULL;
+	size_t n = 0;
+	if (!strcmp(kind, "desktop")) { list = c->desktops; n = c->n_desktops; }
+	else if (!strcmp(kind, "login")) { list = c->logins; n = c->n_logins; }
+	else return NULL;
+
+	/* Exact label first (the normal UI path), then the stable id, then the helper session. */
+	for (size_t i = 0; i < n; i++)
+		if (list[i].label && !strcmp(list[i].label, value)) return &list[i];
+	for (size_t i = 0; i < n; i++)
+		if (list[i].id && !strcmp(list[i].id, value)) return &list[i];
+	if (!strcmp(kind, "desktop"))
+		for (size_t i = 0; i < n; i++)
+			if (list[i].session && !strcmp(list[i].session, value)) return &list[i];
+	/* Last: case-insensitive, so "kde plasma" / "KDE-PLASMA" also resolve. */
+	for (size_t i = 0; i < n; i++) {
+		if (list[i].label && !strcasecmp(list[i].label, value)) return &list[i];
+		if (list[i].id && !strcasecmp(list[i].id, value)) return &list[i];
+		if (!strcmp(kind, "desktop") && list[i].session &&
+		    !strcasecmp(list[i].session, value)) return &list[i];
+	}
+	return NULL;
+}
+
+static const char *pkg_for_flavor(const bp_flavor_packages *list, size_t n, const char *flavor) {
+	if (!flavor) return NULL;
+	for (size_t i = 0; i < n; i++)
+		if (list[i].flavor && !strcmp(list[i].flavor, flavor)) return list[i].packages;
+	for (size_t i = 0; i < n; i++)
+		if (list[i].flavor && !strcmp(list[i].flavor, "default")) return list[i].packages;
+	return NULL;
+}
+
+static const char *value_for_flavor(const bp_flavor_value *list, size_t n, const char *flavor) {
+	if (!flavor) return NULL;
+	for (size_t i = 0; i < n; i++)
+		if (list[i].flavor && !strcmp(list[i].flavor, flavor)) return list[i].value;
+	for (size_t i = 0; i < n; i++)
+		if (list[i].flavor && !strcmp(list[i].flavor, "default")) return list[i].value;
+	return NULL;
+}
+
+int bp_catalog_entry_available(const bp_catalog_entry *e, const char *flavor) {
+	if (!e) return 0;
+	const char *p = pkg_for_flavor(e->packages, e->n_packages, flavor);
+	if (p && *p) return 1;
+	p = pkg_for_flavor(e->native, e->n_native, flavor);
+	return p && *p;
+}
+
+int bp_catalog_local_path(const char *blueprint_dir, const char *file,
+                          char *out, size_t outsz) {
+	if (!file || !*file) return -1;
+	if (file[0] == '/') {
+		if (strlen(file) + 1 > outsz) return -1;
+		snprintf(out, outsz, "%s", file);
+		return 0;
+	}
+	int n = snprintf(out, outsz, "%s/../%s", blueprint_dir ? blueprint_dir : ".", file);
+	return (n > 0 && (size_t)n < outsz) ? 0 : -1;
+}
+
+int bp_catalog_url(const char *base_url, const char *file, char *out, size_t outsz) {
+	if (!base_url || !file || !*file) return -1;
+	char base[768];
+	snprintf(base, sizeof base, "%s", base_url);
+	size_t len = strlen(base);
+	while (len && base[len - 1] == '/') base[--len] = '\0';
+	char *slash = strrchr(base, '/');
+	char *scheme = strstr(base, "://");
+	if (slash && slash > (scheme ? scheme + 2 : base)) *slash = '\0';
+	int n = snprintf(out, outsz, "%s/%s", base, file);
+	return (n > 0 && (size_t)n < outsz) ? 0 : -1;
+}
+
+static int options_has(const char *opts, const char *val) {
+	if (!opts || !val) return 0;
+	for (const char *p = opts; p; ) {
+		const char *nl = strchr(p, '\n');
+		size_t n = nl ? (size_t)(nl - p) : strlen(p);
+		if (strlen(val) == n && !memcmp(p, val, n)) return 1;
+		p = nl ? nl + 1 : NULL;
+	}
+	return 0;
+}
+
+static char *options_add(char *out, size_t *len, const char *opt) {
+	size_t n = strlen(opt);
+	out = realloc(out, *len + n + 2);
+	if (*len) out[(*len)++] = '\n';
+	memcpy(out + *len, opt, n);
+	*len += n;
+	out[*len] = '\0';
+	return out;
+}
+
+int bp_bind_catalog(bp_blueprint *bp, const char *catalog_path, char *err, size_t errsz) {
+	if (!bp) return -1;
+	size_t bound = 0;
+	for (size_t s = 0; s < bp->n_stages; s++)
+		for (size_t j = 0; j < bp->stages[s].n_fields; j++)
+			if (bp->stages[s].fields[j].catalog) bound++;
+	if (!bound) return 0;
+	if (!catalog_path || !*catalog_path) {
+		snprintf(err, errsz, "blueprint binds the shared catalog but declares no [catalog] file");
+		return -1;
+	}
+
+	bp_catalog *c = bp_catalog_load(catalog_path, err, errsz);
+	if (!c) return -1;
+	bp_catalog_free(bp->catalog);
+	bp->catalog = c;
+
+	for (size_t s = 0; s < bp->n_stages; s++) {
+		for (size_t j = 0; j < bp->stages[s].n_fields; j++) {
+			bp_field *f = &bp->stages[s].fields[j];
+			if (!f->catalog) continue;
+			const bp_catalog_entry *list = NULL;
+			size_t n = 0;
+			if (!strcmp(f->catalog, "desktop")) { list = c->desktops; n = c->n_desktops; }
+			else if (!strcmp(f->catalog, "login")) { list = c->logins; n = c->n_logins; }
+			else {
+				snprintf(err, errsz, "field %s: unknown catalog section \"%s\"",
+				         f->key ? f->key : "?", f->catalog);
+				return -1;
+			}
+
+			char *opts = NULL;
+			size_t olen = 0;
+			opts = options_add(opts, &olen, "none");
+
+			for (size_t k = 0; k < f->n_option_reqs; k++) {
+				free(f->option_reqs[k].option);
+				free(f->option_reqs[k].capability);
+			}
+			free(f->option_reqs);
+			f->option_reqs = NULL;
+			f->n_option_reqs = 0;
+
+			for (size_t i = 0; i < n; i++) {
+				const bp_catalog_entry *e = &list[i];
+				if (!e->label || !*e->label) continue;
+				if (!bp_catalog_entry_available(e, bp->flavor)) continue;
+				/* Record every gate even when the option is unavailable. The UI hides it, but a
+				 * stale answer or a direct --set must still be rejected by --apply. */
+				for (size_t r = 0; r < e->n_requires; r++) {
+					f->option_reqs = realloc(f->option_reqs,
+					                         (f->n_option_reqs + 1) * sizeof *f->option_reqs);
+					bp_option_req *or = &f->option_reqs[f->n_option_reqs++];
+					or->option = xdup(e->label);
+					or->capability = xdup(e->requires[r]);
+				}
+				int ok = 1;
+				for (size_t r = 0; r < e->n_requires; r++)
+					if (!bp_capability_available(bp, e->requires[r])) { ok = 0; break; }
+				if (!ok) continue;
+				opts = options_add(opts, &olen, e->label);
+			}
+			free(f->options);
+			f->options = opts;
+			if (f->def && !options_has(f->options, f->def)) {
+				free(f->def);
+				f->def = xdup("none");
+			}
+		}
+	}
+	return 0;
+}
+
+static void env_set(const char *key, const char *val) {
+	setenv(key, val ? val : "", 1);
+}
+
+static void catalog_selection_desktop(const bp_blueprint *bp, const bp_answers *a,
+                                      const bp_field *f) {
+	const char *label = bp_answers_get(a, f->key);
+	const bp_catalog_entry *e = NULL;
+	if (label && *label && strcmp(label, "none"))
+		e = catalog_entry_for_answer(bp->catalog, "desktop", label);
+	const char *distro = e ? pkg_for_flavor(e->packages, e->n_packages, bp->flavor) : NULL;
+	const char *native = e ? pkg_for_flavor(e->native, e->n_native, bp->flavor) : NULL;
+	const char *fallback = e ? pkg_for_flavor(e->fallback, e->n_fallback, bp->flavor) : NULL;
+	int has_d = distro && *distro, has_n = native && *native;
+
+	env_set("BP_DESKTOP_ID", e ? e->id : "");
+	env_set("BP_DESKTOP_LABEL", e ? e->label : "");
+	env_set("BP_DESKTOP_SESSION", e ? e->session : "");
+	env_set("BP_DESKTOP_MOBILE", e && e->mobile ? "1" : "0");
+	env_set("BP_DESKTOP_PACKAGES", distro);
+	env_set("BP_DESKTOP_NATIVE_PACKAGES", native);
+	env_set("BP_DESKTOP_FALLBACK", fallback);
+	env_set("BP_DESKTOP_PREVIEW", e ? e->preview : "");
+	env_set("BP_DESKTOP_SOURCE",
+	        !e ? "none" : (has_d && has_n) ? "both" : has_d ? "distro" : has_n ? "native" : "none");
+
+	char reqs[512] = "";
+	size_t len = 0;
+	for (size_t r = 0; e && r < e->n_requires; r++) {
+		size_t rl = strlen(e->requires[r]);
+		if (len + rl + 2 >= sizeof reqs) break;
+		if (len) reqs[len++] = ' ';
+		memcpy(reqs + len, e->requires[r], rl);
+		len += rl;
+		reqs[len] = '\0';
+	}
+	env_set("BP_DESKTOP_REQUIRES", reqs);
+}
+
+static void catalog_selection_login(const bp_blueprint *bp, const bp_answers *a,
+                                    const bp_field *f) {
+	const char *label = bp_answers_get(a, f->key);
+	const bp_catalog_entry *e = NULL;
+	if (label && *label && strcmp(label, "none"))
+		e = catalog_entry_for_answer(bp->catalog, "login", label);
+	const char *distro = e ? pkg_for_flavor(e->packages, e->n_packages, bp->flavor) : NULL;
+	const char *native = e ? pkg_for_flavor(e->native, e->n_native, bp->flavor) : NULL;
+	int has_d = distro && *distro, has_n = native && *native;
+
+	env_set("BP_DM_ID", e ? e->id : "");
+	env_set("BP_DM_LABEL", e ? e->label : "");
+	env_set("BP_DM_PACKAGES", distro);
+	env_set("BP_DM_NATIVE_PACKAGES", native);
+	env_set("BP_DM_SERVICE", e ? value_for_flavor(e->service, e->n_service, bp->flavor) : "");
+	env_set("BP_DM_BINARY", e ? value_for_flavor(e->binary, e->n_binary, bp->flavor) : "");
+	env_set("BP_DM_PREVIEW", e ? e->preview : "");
+	env_set("BP_DM_SOURCE",
+	        !e ? "none" : (has_d && has_n) ? "both" : has_d ? "distro" : has_n ? "native" : "none");
+}
+
+void bp_catalog_selection_env(const bp_blueprint *bp, const bp_answers *a) {
+	if (!bp || !a) return;
+	for (size_t s = 0; s < bp->n_stages; s++) {
+		for (size_t j = 0; j < bp->stages[s].n_fields; j++) {
+			const bp_field *f = &bp->stages[s].fields[j];
+			if (!f->catalog || !f->key) continue;
+			if (!strcmp(f->catalog, "desktop")) catalog_selection_desktop(bp, a, f);
+			else if (!strcmp(f->catalog, "login")) catalog_selection_login(bp, a, f);
+		}
+	}
+}
+
+void bp_canonicalize_catalog_answers(const bp_blueprint *bp, bp_answers *a) {
+	if (!bp || !a || !bp->catalog) return;
+	for (size_t s = 0; s < bp->n_stages; s++) {
+		for (size_t j = 0; j < bp->stages[s].n_fields; j++) {
+			const bp_field *f = &bp->stages[s].fields[j];
+			if (!f->catalog || !f->key) continue;
+			const char *v = bp_answers_get(a, f->key);
+			if (!v || !*v || !strcmp(v, "none")) continue;
+			const bp_catalog_entry *e = catalog_entry_for_answer(bp->catalog, f->catalog, v);
+			if (e && e->label && *e->label && strcmp(v, e->label))
+				bp_answers_set(a, f->key, e->label);
+		}
+	}
 }
 
 /* ---- phase ordering (stable topo sort by `requires`) ---- */
@@ -563,8 +1004,8 @@ static const char *PREAMBLE =
 	"bp_progress(){ echo \"PROGRESS $1\"; }\n"
 	"bp_fail(){ echo \"ERROR $*\"; exit 1; }\n";
 
-int bp_run_stage_action(const bp_stage *st, const bp_answers *a, const char *root,
-                        const char *scripts_dir,
+int bp_run_stage_action(const bp_blueprint *bp, const bp_stage *st, const bp_answers *a,
+                        const char *root, const char *scripts_dir,
                         char *const *secret_keys, char *const *secret_vals, size_t n_secrets,
                         int sink_fd) {
 	if (!st->action && !st->action_script) return 0;
@@ -597,6 +1038,7 @@ int bp_run_stage_action(const bp_stage *st, const bp_answers *a, const char *roo
 			snprintf(env, sizeof env, "ANS_%s", secret_keys[i]);
 			setenv(env, secret_vals[i], 1);
 		}
+		bp_catalog_selection_env(bp, a);
 		execlp("sh", "sh", "-c", script, (char *)NULL);
 		_exit(127);
 	}

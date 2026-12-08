@@ -33,7 +33,9 @@ static struct {
 
     bp_blueprint *bp;
     bp_answers *ans;
-    const bp_stage *ord[64];
+    const bp_stage *ord[64];  // visible (wizard-page) stages
+    const bp_stage *all[64];  // full phase order, including hidden apply-only stages
+    int n_all;
 
     // widgets of the current stage page, for capture
     lv_obj_t *bp_w[24];
@@ -60,6 +62,16 @@ static int clampi(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v
 static int PAGE_CONFIRM(void) { return W.n_stages + 1; }
 static int PAGE_PROGRESS(void) { return W.n_stages + 2; }
 static int PAGE_DONE(void) { return W.n_stages + 3; }
+
+/* Split the phase order into visible wizard pages and the full apply order. Hidden stages are
+ * implementation details (native repo setup, mobile autologin): the wizard never shows a page for
+ * them, but `--apply` still runs them in order. */
+static void build_stage_order(void) {
+    W.n_all = W.bp ? (int)bp_phase_order(W.bp, BP_PHASE_OOBE, W.all) : 0;
+    W.n_stages = 0;
+    for(int i = 0; i < W.n_all && W.n_stages < 64; i++)
+        if(!W.all[i]->hidden) W.ord[W.n_stages++] = W.all[i];
+}
 
 static void render_page(void);
 
@@ -526,9 +538,33 @@ void prp_oobe_show(const oobe_cfg_t *cfg) {
         if(bp_fetch_verify(url, cfg->blueprint_pubkey, "/tmp/oobe-configure.toml", err, sizeof err) == 0)
             bp_path = "/tmp/oobe-configure.toml";
     }
-    if(bp_path) { char err[256]; W.bp = bp_load(bp_path, err, sizeof err); }
+    if(bp_path) {
+        char err[256];
+        W.bp = bp_load(bp_path, err, sizeof err);
+        if(W.bp && W.bp->catalog_file) {
+            char cat[700];
+            const char *cat_path = NULL;
+            if(cfg->blueprint_local) {
+                if(bp_catalog_local_path(cfg->blueprint_local, W.bp->catalog_file,
+                                         cat, sizeof cat) == 0)
+                    cat_path = cat;
+            } else {
+                char url[800];
+                if(bp_catalog_url(cfg->blueprint_base_url, W.bp->catalog_file,
+                                  url, sizeof url) == 0 &&
+                   bp_fetch_verify(url, cfg->blueprint_pubkey,
+                                   "/tmp/oobe-catalog.toml", err, sizeof err) == 0)
+                    cat_path = "/tmp/oobe-catalog.toml";
+            }
+            if(!cat_path || bp_bind_catalog(W.bp, cat_path, err, sizeof err) != 0) {
+                bp_free(W.bp);
+                W.bp = NULL;
+            }
+        }
+    }
     W.ans = bp_answers_load("");
-    W.n_stages = W.bp ? (int)bp_phase_order(W.bp, BP_PHASE_OOBE, W.ord) : 0;
+    if(W.bp) bp_canonicalize_catalog_answers(W.bp, W.ans);
+    build_stage_order();
 
     const int w = cfg->screen_w, h = cfg->screen_h;
     const int scale = clampi(cfg->scale_pct, 50, 200);

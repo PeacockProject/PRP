@@ -29,6 +29,7 @@ typedef struct {
 	char *placeholder;  /* text/password hint; else NULL */
 	char *validate;     /* POSIX ERE checked on capture; else NULL */
 	char *when;         /* per-field show-if expression; else NULL */
+	char *catalog;      /* shared catalog section: "desktop" | "login"; else NULL */
 	int required;
 	bp_option_req *option_reqs; /* per-option capability gates; may be empty */
 	size_t n_option_reqs;
@@ -42,6 +43,7 @@ typedef struct {
 	char *title;
 	char *description;   /* step description text shown in the UI; else NULL */
 	char *when;          /* stage show-if; else NULL */
+	int hidden;          /* apply-only stage: no wizard page, no STEP line */
 	char **requires;     /* stage ids that must be done first */
 	size_t n_requires;
 	bp_field *fields;
@@ -59,6 +61,50 @@ typedef struct {
 	int available;      /* evaluated by bp_load() */
 } bp_capability;
 
+/* ---- shared catalog (blueprints/catalog/desktops.toml) ----
+ * One signed file lists every desktop/login option and the packages that
+ * supply it per flavor. configure.toml fields bind to it with `catalog =
+ * "desktop"|"login"`; the runner fills their options from this data instead of
+ * repeating the same dropdown in every flavor. */
+typedef struct {
+	char *flavor;
+	char *packages;     /* space-joined package list; never NULL */
+} bp_flavor_packages;
+
+typedef struct {
+	char *flavor;
+	char *value;
+} bp_flavor_value;
+
+typedef struct {
+	char *id;
+	char *label;        /* UI string and stored answer value */
+	char *session;      /* helper session id: xfce, phosh, plasma-mobile, … */
+	char *preview;      /* image URL (absolute or relative to the catalog dir) */
+	int mobile;         /* run the mobile helper/autologin stage */
+	char **requires;    /* capability names from [capabilities] */
+	size_t n_requires;
+	bp_flavor_packages *packages; /* distro repo packages, by flavor */
+	size_t n_packages;
+	bp_flavor_packages *native;   /* Peacock native repo packages, by flavor */
+	size_t n_native;
+	bp_flavor_packages *fallback; /* optional second set (Fedora group fallback) */
+	size_t n_fallback;
+	bp_flavor_value *service;     /* login only: service name by flavor */
+	size_t n_service;
+	bp_flavor_value *binary;      /* login only: binary path by flavor */
+	size_t n_binary;
+} bp_catalog_entry;
+
+typedef struct {
+	int schema;
+	char *id;
+	bp_catalog_entry *desktops;
+	size_t n_desktops;
+	bp_catalog_entry *logins;
+	size_t n_logins;
+} bp_catalog;
+
 typedef struct {
 	int schema;
 	char *kind;          /* "install" | "oobe" */
@@ -68,6 +114,10 @@ typedef struct {
 	 * signed, so the digest is trusted: the download is verified against it before extraction. */
 	char *archive_url;
 	char *archive_sha256;
+	/* [catalog] — channel-root-relative path of the shared desktop/login catalog. */
+	char *catalog_file;
+	/* Loaded by bp_bind_catalog(); owned by this blueprint. */
+	bp_catalog *catalog;
 	/* [capabilities] — named probes (e.g. `accel`) used to gate dropdown options. Evaluated at
 	 * load time; the result is exported to stage scripts as $cap_<name> / $BP_CAP_<NAME>. */
 	bp_capability *capabilities;
@@ -100,6 +150,26 @@ int bp_fetch_flavors(const char *base_url, const char *pubkey_path, char *out, s
 /* Parse a blueprint TOML. Returns NULL on error with errbuf filled. */
 bp_blueprint *bp_load(const char *path, char *errbuf, size_t errbufsz);
 void bp_free(bp_blueprint *bp);
+
+/* ---- shared catalog ---- */
+/* Parse blueprints/catalog/desktops.toml. Returns NULL on error with err filled. */
+bp_catalog *bp_catalog_load(const char *path, char *err, size_t errsz);
+void bp_catalog_free(bp_catalog *c);
+/* Find an entry by its stored label ("XFCE", "SDDM"). NULL when absent. */
+const bp_catalog_entry *bp_catalog_lookup(const bp_catalog *c, const char *kind,
+                                          const char *label);
+/* Whether the entry has distro or native packages for `flavor` (and may be offered). */
+int bp_catalog_entry_available(const bp_catalog_entry *e, const char *flavor);
+/* Path/URL helpers. `file` is the [catalog] file value ("catalog/desktops.toml").
+ * Local: <blueprint_dir>/../<file> (the channel root owns catalog/).
+ * Remote: the parent of the flavor base URL + /<file>. */
+int bp_catalog_local_path(const char *blueprint_dir, const char *file,
+                          char *out, size_t outsz);
+int bp_catalog_url(const char *base_url, const char *file, char *out, size_t outsz);
+/* Load the catalog and bind every field with `catalog = ...` to it. Fills dropdown options
+ * filtered by this blueprint's flavor + capabilities, and records catalog `requires` as option
+ * gates so --apply re-checks them. The catalog becomes owned by bp. Returns 0 on success. */
+int bp_bind_catalog(bp_blueprint *bp, const char *catalog_path, char *err, size_t errsz);
 
 /* ---- capabilities ----
  * bp_load() evaluates every [capabilities] probe and filters gated dropdown options, so the UI
@@ -146,6 +216,15 @@ int bp_validate(const char *regex, const char *val);
 int bp_answers_check_capabilities(const bp_blueprint *bp, const bp_answers *a,
                                   char *err, size_t errsz);
 
+/* Export the selected desktop/login as BP_DESKTOP_* / BP_DM_* in the CURRENT process. Called in
+ * the stage child right before exec so scripts see resolved packages/services. */
+void bp_catalog_selection_env(const bp_blueprint *bp, const bp_answers *a);
+
+/* Rewrite catalog-bound answers to their stored labels. The UI stores labels, but the builder and
+ * `--set` pass stable lowercase ids ("xfce", "plasma", "sddm"); normalizing before capability
+ * checks and env export keeps both paths consistent. Unknown/`none` answers are left untouched. */
+void bp_canonicalize_catalog_answers(const bp_blueprint *bp, bp_answers *a);
+
 /* ---- action execution (headless-capable; no LVGL) ----
  * Runs the stage's action/action_script under /bin/sh with: a sourced preamble defining
  * run_in_target() = `chroot "$ROOT" "$@"` and bp_log/bp_progress/bp_fail (which print the
@@ -153,8 +232,8 @@ int bp_answers_check_capabilities(const bp_blueprint *bp, const bp_answers *a,
  * values are injected from `secrets` (parallel key/val arrays) for THIS run only, never persisted.
  * Output lines are written to `sink_fd` (the UI parses them; pass STDOUT_FILENO for headless).
  * `scripts_dir` is where action_script paths resolve. Returns 0 on success. */
-int bp_run_stage_action(const bp_stage *st, const bp_answers *a, const char *root,
-                        const char *scripts_dir,
+int bp_run_stage_action(const bp_blueprint *bp, const bp_stage *st, const bp_answers *a,
+                        const char *root, const char *scripts_dir,
                         char *const *secret_keys, char *const *secret_vals, size_t n_secrets,
                         int sink_fd);
 

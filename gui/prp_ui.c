@@ -29,11 +29,16 @@ static lv_obj_t *g_log_label = NULL;
 static char *g_log_buf = NULL;
 static size_t g_log_len = 0;
 static size_t g_log_cap = 0;
+// Updating a multi-KB label on every pipe read is O(n^2) work and freezes the
+// UI during installs. Coalesce updates to ~10 Hz and render only a small tail.
+static bool g_log_dirty = false;
+static uint32_t g_log_last_ms = 0;
 
 static lv_obj_t *g_pwr_overlay = NULL;
 static lv_img_dsc_t *g_logo_dsc = NULL;
 
 static lv_obj_t *g_tileview = NULL;
+static lv_obj_t *g_tile_main = NULL;
 static lv_obj_t *g_tile_log = NULL;
 static lv_obj_t *g_dots[2] = {NULL, NULL};
 
@@ -132,8 +137,31 @@ void prp_ui_log_append(const char *s, size_t n) {
     g_log_len += n;
     g_log_buf[g_log_len] = '\0';
 
-    lv_label_set_text(g_log_label, g_log_buf);
-    if(g_log_cont) lv_obj_scroll_to_y(g_log_cont, 32767, LV_ANIM_OFF);
+    g_log_dirty = true;
+}
+
+// Render at most the last 4 KiB. The full 32 KiB buffer is still retained for
+// completeness, but a label with thousands of lines makes LVGL re-wrap the
+// whole string on every update.
+static void log_refresh_label(void) {
+    if(!g_log_label || !g_log_buf) return;
+    const char *text = g_log_buf;
+    if(g_log_len > 4096) {
+        text = g_log_buf + g_log_len - 4096;
+        const char *nl = strchr(text, '\n');
+        if(nl && nl[1]) text = nl + 1;
+    }
+    lv_label_set_text(g_log_label, text);
+    if(g_log_cont) lv_obj_scroll_to_y(g_log_cont, LV_COORD_MAX, LV_ANIM_OFF);
+}
+
+void prp_ui_log_tick(void) {
+    if(!g_log_dirty) return;
+    uint32_t now = lv_tick_get();
+    if((int32_t)(now - g_log_last_ms) < 100) return;
+    g_log_last_ms = now;
+    g_log_dirty = false;
+    log_refresh_label();
 }
 
 void prp_ui_log_appendf(const char *fmt, ...) {
@@ -148,8 +176,21 @@ void prp_ui_log_appendf(const char *fmt, ...) {
 }
 
 void prp_ui_show_log(void) {
+    g_log_dirty = true;
+    g_log_last_ms = lv_tick_get() - 1000;   // force an immediate refresh
+    prp_ui_log_tick();
     if(g_tileview && g_tile_log) lv_obj_set_tile(g_tileview, g_tile_log, LV_ANIM_ON);
 }
+
+#ifdef PRP_GUI_DIAG
+// Diagnostic-only: exercise the same tileview animation as a swipe without
+// requiring a physical touch, so the watchdog can be tested unattended.
+void prp_ui_stress_swipe(void) {
+    if(!g_tileview || !g_tile_main || !g_tile_log) return;
+    const bool on_log = (lv_tileview_get_tile_act(g_tileview) == g_tile_log);
+    lv_obj_set_tile(g_tileview, on_log ? g_tile_main : g_tile_log, LV_ANIM_ON);
+}
+#endif
 
 static void tile_changed_cb(lv_event_t *e) {
     lv_obj_t *tv = lv_event_get_target(e);
@@ -610,6 +651,7 @@ void prp_ui_build(const prp_ui_cfg_t *cfg) {
     lv_obj_add_event_cb(tv, tile_changed_cb, LV_EVENT_VALUE_CHANGED, NULL);
 
     lv_obj_t *tile_main = lv_tileview_add_tile(tv, 0, 0, LV_DIR_RIGHT);
+    g_tile_main = tile_main;
     g_tile_log = lv_tileview_add_tile(tv, 1, 0, LV_DIR_LEFT);
     lv_obj_set_style_pad_all(tile_main, margin, 0);
     lv_obj_set_style_pad_all(g_tile_log, margin, 0);

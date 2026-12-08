@@ -41,8 +41,16 @@ void prp_ui_power_menu_show(void);
 // Append backend/command output into the on-screen log console.
 void prp_ui_log_append(const char *s, size_t n);
 void prp_ui_log_appendf(const char *fmt, ...);
+// Flush coalesced log updates into the label; call once per main-loop pass.
+void prp_ui_log_tick(void);
 
 // Slide the body to the output page (e.g. after starting a background command).
 void prp_ui_show_log(void);
+
+#ifdef PRP_GUI_DIAG
+// Diagnostic-only: alternate between the action and log tiles with the normal
+// swipe animation, so full-screen scroll frames can be exercised unattended.
+void prp_ui_stress_swipe(void);
+#endif
 
 #endif // PRP_UI_H
