@@ -114,9 +114,14 @@ INCS=(
   "-I$LVGL_ABS/src"
 )
 
+# Extra defines for benchmark builds, e.g.
+#   GUI_DEFS='-DLV_USE_OS=LV_OS_PTHREAD -DLV_DRAW_SW_DRAW_UNIT_CNT=2'
+GUI_DEFS="${GUI_DEFS:-}"
+
 zig cc -target "$ZIG_TARGET" -static -Os -ffunction-sections -fdata-sections \
   -Wl,--gc-sections -std=c99 -D_GNU_SOURCE \
   -DLV_CONF_INCLUDE_SIMPLE=1 \
+  $GUI_DEFS \
   "${INCS[@]}" \
   "${SRCS[@]}" \
   -lm -lpthread \

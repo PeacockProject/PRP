@@ -6,6 +6,7 @@
 #include <linux/fb.h>
 #include <linux/input.h>
 #include <signal.h>
+#include <spawn.h>
 #include <stdbool.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -30,6 +31,8 @@
 #include "prp_ui.h"
 #include "prp_wizard.h"
 #include "prp_net_ui.h"
+
+extern char **environ;
 
 static volatile sig_atomic_t g_stop = 0;
 static uint32_t g_screen_w = 1080;
@@ -104,22 +107,30 @@ static void start_cmd(const char *cmd) {
     }
     (void)fcntl(pfd[0], F_SETFL, O_NONBLOCK);
 
-    pid_t pid = fork();
-    if(pid < 0) {
-        prp_ui_log_appendf("[err] fork failed: %s\n", strerror(errno));
+    /* posix_spawn is safe while the draw units are running: no fork child does
+     * setenv/stdio, and PATH is fixed once in main(). */
+    posix_spawn_file_actions_t fa;
+    int rc = posix_spawn_file_actions_init(&fa);
+    if(rc != 0) {
+        prp_ui_log_appendf("[err] spawn init failed: %s\n", strerror(rc));
         close(pfd[0]);
         close(pfd[1]);
         return;
     }
-    if(pid == 0) {
-        (void)dup2(pfd[1], STDOUT_FILENO);
-        (void)dup2(pfd[1], STDERR_FILENO);
+    (void)posix_spawn_file_actions_adddup2(&fa, pfd[1], STDOUT_FILENO);
+    (void)posix_spawn_file_actions_adddup2(&fa, pfd[1], STDERR_FILENO);
+    (void)posix_spawn_file_actions_addclose(&fa, pfd[0]);
+    (void)posix_spawn_file_actions_addclose(&fa, pfd[1]);
+
+    char *const argv[] = { (char *)"sh", (char *)"-c", (char *)cmd, NULL };
+    pid_t pid = -1;
+    rc = posix_spawn(&pid, "/bin/sh", &fa, NULL, argv, environ);
+    posix_spawn_file_actions_destroy(&fa);
+    if(rc != 0) {
+        prp_ui_log_appendf("[err] spawn failed: %s\n", strerror(rc));
         close(pfd[0]);
         close(pfd[1]);
-        setenv("PATH", "/sbin:/bin:/usr/sbin:/usr/bin", 1);
-        execl("/bin/sh", "sh", "-c", cmd, (char *)NULL);
-        dprintf(STDERR_FILENO, "exec failed: %s\n", strerror(errno));
-        _exit(127);
+        return;
     }
 
     close(pfd[1]);
@@ -518,6 +529,9 @@ static const char *enumerate_install_targets(void) {
 }
 
 int main(int argc, char **argv) {
+    /* posix_spawn children inherit PATH; set it once before any render threads
+     * start. The fork child must not call setenv itself. */
+    setenv("PATH", "/sbin:/bin:/usr/sbin:/usr/bin", 1);
     signal(SIGINT, on_sig);
     signal(SIGTERM, on_sig);
 

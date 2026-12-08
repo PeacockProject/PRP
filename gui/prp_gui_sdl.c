@@ -6,6 +6,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <spawn.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -36,6 +37,8 @@
 #include "prp_wizard.h"
 #include "prp_net_ui.h"
 
+extern char **environ;
+
 static volatile sig_atomic_t g_stop = 0;
 static int g_scale_pct = 100;
 
@@ -54,6 +57,14 @@ typedef struct {
 } prp_job_t;
 
 static prp_job_t g_job = {.fd = -1, .pid = -1, .running = false};
+
+/* Fork-under-render stress mode (PRP_GUI_FORK_STRESS=N). Build with
+ * -DLV_USE_OS=LV_OS_PTHREAD -DLV_DRAW_SW_DRAW_UNIT_CNT=2 to exercise the
+ * threaded renderer; every iteration forks+execs while full-screen drawing is
+ * in flight. A hang or crash fails the run. */
+static int g_stress_total = 0;
+static int g_stress_done = 0;
+static pid_t g_stress_pid = -1;
 
 static void on_sig(int sig) {
     (void)sig;
@@ -87,21 +98,29 @@ static void sim_run_cmd(const char *cmd) {
     }
     (void)fcntl(pfd[0], F_SETFL, O_NONBLOCK);
 
-    pid_t pid = fork();
-    if(pid < 0) {
-        prp_ui_log_appendf("[err] fork failed: %s\n", strerror(errno));
+    /* Same spawn path as the device GUI: safe under pthread draw units. */
+    posix_spawn_file_actions_t fa;
+    int rc = posix_spawn_file_actions_init(&fa);
+    if(rc != 0) {
+        prp_ui_log_appendf("[err] spawn init failed: %s\n", strerror(rc));
         close(pfd[0]);
         close(pfd[1]);
         return;
     }
-    if(pid == 0) {
-        (void)dup2(pfd[1], STDOUT_FILENO);
-        (void)dup2(pfd[1], STDERR_FILENO);
+    (void)posix_spawn_file_actions_adddup2(&fa, pfd[1], STDOUT_FILENO);
+    (void)posix_spawn_file_actions_adddup2(&fa, pfd[1], STDERR_FILENO);
+    (void)posix_spawn_file_actions_addclose(&fa, pfd[0]);
+    (void)posix_spawn_file_actions_addclose(&fa, pfd[1]);
+
+    char *const argv[] = { (char *)"sh", (char *)"-c", (char *)cmd, NULL };
+    pid_t pid = -1;
+    rc = posix_spawn(&pid, "/bin/sh", &fa, NULL, argv, environ);
+    posix_spawn_file_actions_destroy(&fa);
+    if(rc != 0) {
+        prp_ui_log_appendf("[err] spawn failed: %s\n", strerror(rc));
         close(pfd[0]);
         close(pfd[1]);
-        setenv("PATH", "/usr/bin:/bin:/usr/sbin:/sbin", 1);
-        execl("/bin/sh", "sh", "-c", cmd, (char *)NULL);
-        _exit(127);
+        return;
     }
 
     close(pfd[1]);
@@ -110,11 +129,52 @@ static void sim_run_cmd(const char *cmd) {
     g_job.running = true;
 }
 
+static void stress_tick(lv_timer_t *t) {
+    (void)t;
+    lv_obj_invalidate(lv_screen_active());
+    if(g_stress_pid > 0) {
+        int st;
+        if(waitpid(g_stress_pid, &st, WNOHANG) != g_stress_pid) return;
+        g_stress_pid = -1;
+    }
+    if(g_stress_done >= g_stress_total) {
+        if(!g_job.running) {
+            printf("fork-stress: PASS %d iterations\n", g_stress_done);
+            fflush(stdout);
+            g_stop = 1;
+        }
+        return;
+    }
+    /* Every fifth iteration exercises the posix_spawn path used by the UI. */
+    if((g_stress_done % 5) == 4) {
+        if(!g_job.running) {
+            sim_run_cmd("true");
+            g_stress_done++;
+        }
+        return;
+    }
+    pid_t pid = fork();
+    if(pid == 0) {
+        execl("/bin/true", "true", (char *)NULL);
+        _exit(127);
+    }
+    if(pid < 0) {
+        fprintf(stderr, "fork-stress: fork failed: %s\n", strerror(errno));
+        g_stop = 1;
+        return;
+    }
+    g_stress_pid = pid;
+    g_stress_done++;
+}
+
 static void usage(const char *argv0) {
     fprintf(stderr, "usage: %s [--scale PCT]\n", argv0);
 }
 
 int main(int argc, char **argv) {
+    /* posix_spawn children inherit PATH; set it once before any render threads
+     * start. The fork child must not call setenv itself. */
+    setenv("PATH", "/usr/bin:/bin:/usr/sbin:/sbin", 1);
     signal(SIGINT, on_sig);
     signal(SIGTERM, on_sig);
 
@@ -205,6 +265,16 @@ int main(int argc, char **argv) {
     cfg.on_network = launch_network;
     cfg.on_flavors = launch_flavors;
     prp_ui_build(&cfg);
+
+    const char *stress = getenv("PRP_GUI_FORK_STRESS");
+    if(stress && *stress) {
+        g_stress_total = atoi(stress);
+        if(g_stress_total > 0) {
+            printf("fork-stress: %d iterations\n", g_stress_total);
+            fflush(stdout);
+            lv_timer_create(stress_tick, 20, NULL);
+        }
+    }
 
     while(!g_stop) {
         if(g_job.running && g_job.fd >= 0) {

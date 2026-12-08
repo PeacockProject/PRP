@@ -107,10 +107,15 @@ INCS=(
 SDL_CFLAGS="$(pkg-config --cflags sdl2)"
 SDL_LIBS="$(pkg-config --libs sdl2)"
 
+# Extra defines for benchmark builds, e.g.
+#   HOST_GUI_DEFS='-DLV_USE_OS=LV_OS_PTHREAD -DLV_DRAW_SW_DRAW_UNIT_CNT=2'
+HOST_GUI_DEFS="${HOST_GUI_DEFS:-}"
+
 zig cc ${HOST_GUI_OPT:--O2} -std=c99 -D_GNU_SOURCE \
   -DLV_CONF_INCLUDE_SIMPLE=1 \
   -DLV_USE_SDL=1 \
   -DSDL_HOR_RES="$SDL_HOR_RES" -DSDL_VER_RES="$SDL_VER_RES" -DSDL_ZOOM="$SDL_ZOOM" \
+  $HOST_GUI_DEFS \
   "${INCS[@]}" \
   $SDL_CFLAGS \
   "${SRCS[@]}" \
