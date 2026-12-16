@@ -4,7 +4,8 @@
 # Backed by wpa_supplicant + wpa_cli + busybox udhcpc. The installer GUI
 # forks this and reads result files (so the UI stays responsive):
 #
-#   prp-net scan              -> SSIDs, one per line, on stdout + /tmp/prp-net-scan
+#   prp-net scan              -> "<signal>\t<security>\t<ssid>" lines on stdout +
+#                                /tmp/prp-net-scan. security is open|wep|wpa|wpa2|wpa3.
 #   prp-net connect <ssid> [psk]
 #                             -> writes "ok <ip>" or "fail <reason>" to
 #                                /tmp/prp-net-status; exit 0 on success
@@ -17,8 +18,9 @@ set -u
 IFACE="${PRP_NET_IFACE:-}"
 WPA_CONF=/tmp/prp-wpa.conf
 WPA_CTRL=/var/run/wpa_supplicant
-SCAN_OUT=/tmp/prp-net-scan
-STATUS_OUT=/tmp/prp-net-status
+SCAN_OUT="${PRP_NET_SCAN_OUT:-/tmp/prp-net-scan}"
+STATUS_OUT="${PRP_NET_STATUS_OUT:-/tmp/prp-net-status}"
+TAB=$(printf '\t')
 # Regulatory country (ISO-3166 alpha-2). Needed so 5GHz DFS channels are usable
 # — without it the radio associates but can't TX, so DHCP never completes. NOT
 # hardcoded to any region: set per-user (the installer GUI writes
@@ -296,10 +298,26 @@ scan_once() {
 	iface="$1"
 	wpa_cli -i "$iface" scan >/dev/null 2>&1
 	sleep 3
-	# scan_results columns: bssid / freq / signal / flags / ssid(rest)
+	# scan_results columns: bssid / freq / signal / flags / ssid(rest). Emit
+	# signal<TAB>security<TAB>ssid, keep the strongest BSSID per SSID, and sort
+	# strongest first. The GUI treats lines without tabs as plain SSID fallback.
 	wpa_cli -i "$iface" scan_results 2>/dev/null \
-		| awk 'NR>1 { s=""; for (i=5;i<=NF;i++) s=s (i>5?" ":"") $i; if (s!="") print s }' \
-		| sort -u | grep -v '^$'
+		| awk 'NR > 1 && NF >= 4 {
+			sig = $3 + 0
+			flags = $4
+			s = $5
+			for (i = 6; i <= NF; i++) s = s " " $i
+			sub(/\r$/, "", s)
+			if (s == "") next
+			sec = "open"
+			if (flags ~ /WPA3/) sec = "wpa3"
+			else if (flags ~ /WPA2/) sec = "wpa2"
+			else if (flags ~ /WPA/) sec = "wpa"
+			else if (flags ~ /WEP/) sec = "wep"
+			if (!(s in best) || sig > best[s]) { best[s] = sig; secs[s] = sec }
+		}
+		END { for (s in best) printf "%d\t%s\t%s\n", best[s], secs[s], s }' \
+		| sort -t "$TAB" -k1,1nr -k3,3
 }
 
 cmd_scan() {

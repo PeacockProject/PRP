@@ -6,6 +6,7 @@
 #define PRP_BLUEPRINT_H
 
 #include <stddef.h>
+#include <sys/types.h>
 
 typedef enum {
 	BP_FIELD_DROPDOWN,
@@ -145,6 +146,22 @@ int bp_fetch_verify(const char *url, const char *pubkey_path, const char *out_pa
  * -1 on failure. */
 int bp_fetch_flavors(const char *base_url, const char *pubkey_path, char *out, size_t outcap,
                      char *err, size_t errsz);
+
+/* Run the flavor-index fetch in a forked self-exec helper so the LVGL thread never blocks.
+ * The helper is `/proc/self/exe --fetch-flavors <base_url> <pubkey_path> <out_path>`; bailing
+ * out of the current process avoids running crypto/stdio in a fork child under pthread draw
+ * units. Returns the helper pid, or -1 on fork failure. The caller polls waitpid(WNOHANG),
+ * then calls bp_fetch_flavors_read() to parse the helper's result file. */
+pid_t bp_fetch_flavors_async(const char *base_url, const char *pubkey_path, const char *out_path);
+
+/* Read the result written by the fetch helper. On success copies the newline-separated canonical
+ * flavor ids into out and returns the count. On failure copies the helper's cause into err and
+ * returns -1. */
+int bp_fetch_flavors_read(const char *out_path, char *out, size_t outcap, char *err, size_t errsz);
+
+/* Early-mode entry (`--fetch-flavors`): fetch+verify the index and write either `OK` plus the
+ * flavor list or `ERR` plus the error to out_path. Returns 0 on success, -1 on failure. */
+int bp_fetch_flavors_file(const char *base_url, const char *pubkey_path, const char *out_path);
 
 /* ---- blueprint load/free ---- */
 /* Parse a blueprint TOML. Returns NULL on error with errbuf filled. */

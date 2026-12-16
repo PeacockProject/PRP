@@ -35,6 +35,7 @@ LV_FONT_DECLARE(pk_mono_20);
 #include "lvgl/drivers/indev/lv_evdev.h"
 
 #include "prp_fbdev.h"
+#include "blueprint.h"
 #include "prp_flavor_ui.h"
 #include "prp_logo.h"
 #include "prp_ui.h"
@@ -816,6 +817,8 @@ int main(int argc, char **argv) {
     /* posix_spawn children inherit PATH; set it once before any render threads
      * start. The fork child must not call setenv itself. */
     setenv("PATH", "/sbin:/bin:/usr/sbin:/usr/bin", 1);
+    if(argc == 5 && strcmp(argv[1], "--fetch-flavors") == 0)
+        return bp_fetch_flavors_file(argv[2], argv[3], argv[4]) == 0 ? 0 : 1;
     apply_idle_qos();
     signal(SIGINT, on_sig);
     signal(SIGTERM, on_sig);
@@ -1033,6 +1036,8 @@ int main(int argc, char **argv) {
     g_wiz.scale_pct = g_scale_pct;
     g_wiz.device_name = "this device";
     g_wiz.device_codename = "";
+    g_wiz.run_cmd = start_cmd;
+    g_wiz.reboot_cmd = k_cmd_reboot;
     g_wiz.flavors = "Arch\nDebian\nAlpine";
     g_wiz.disks = "";   /* enumerated when the wizard opens, not before first paint */
     g_wiz.wifi_ssids = "(Wi-Fi scan coming soon)";   /* prp-net wires real scanning */

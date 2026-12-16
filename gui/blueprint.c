@@ -14,6 +14,8 @@
 #include <fcntl.h>
 #include <sys/wait.h>
 
+extern char **environ;
+
 /* Defined below; the capability answer check runs before the answers-store section. */
 const char *bp_answers_get(const bp_answers *a, const char *key);
 
@@ -1069,8 +1071,9 @@ void bp_clock_sync(void) {
 static int fetch_url(const char *url, const char *out) {
 	pid_t pid = fork();
 	if (pid == 0) {
-		execlp("curl", "curl", "-fsSL", "--retry", "2", "-o", out, url, (char *)NULL);
-		execlp("wget", "wget", "-q", "-O", out, url, (char *)NULL);
+		execlp("curl", "curl", "-fsSL", "--retry", "2", "--connect-timeout", "5", "--max-time", "20",
+		       "-o", out, url, (char *)NULL);
+		execlp("wget", "wget", "-q", "-T", "10", "-O", out, url, (char *)NULL);
 		_exit(127);
 	}
 	if (pid < 0) return -1;
@@ -1142,4 +1145,96 @@ int bp_fetch_flavors(const char *base_url, const char *pubkey_path, char *out, s
 	toml_free(root);
 	if (count == 0) { snprintf(err, errsz, "index lists no flavors"); return -1; }
 	return count;
+}
+
+int bp_fetch_flavors_file(const char *base_url, const char *pubkey_path, const char *out_path) {
+	if (!base_url || !pubkey_path || !out_path) return -1;
+	char list[4096], err[512];
+	list[0] = '\0';
+	err[0] = '\0';
+	int n = bp_fetch_flavors(base_url, pubkey_path, list, sizeof list, err, sizeof err);
+	FILE *fp = fopen(out_path, "w");
+	if (!fp) return -1;
+	if (n > 0) {
+		fprintf(fp, "OK\n%s\n", list);
+	} else {
+		fprintf(fp, "ERR\n%s\n", err[0] ? err : "fetch failed");
+	}
+	if (fclose(fp) != 0) return -1;
+	return n > 0 ? 0 : -1;
+}
+
+pid_t bp_fetch_flavors_async(const char *base_url, const char *pubkey_path, const char *out_path) {
+	if (!base_url || !*base_url || !pubkey_path || !out_path) return -1;
+	unlink(out_path);
+	char *const argv[] = {
+		(char *)"prp-gui", (char *)"--fetch-flavors",
+		(char *)base_url, (char *)pubkey_path, (char *)out_path, NULL
+	};
+	pid_t pid = fork();
+	if (pid == 0) {
+		execve("/proc/self/exe", argv, environ);
+		_exit(127);
+	}
+	return pid;
+}
+
+int bp_fetch_flavors_read(const char *out_path, char *out, size_t outcap, char *err, size_t errsz) {
+	if (out && outcap) out[0] = '\0';
+	if (err && errsz) err[0] = '\0';
+	FILE *fp = out_path ? fopen(out_path, "r") : NULL;
+	if (!fp) {
+		if (err && errsz) snprintf(err, errsz, "fetch helper produced no result");
+		return -1;
+	}
+	char head[16];
+	if (!fgets(head, sizeof head, fp)) {
+		fclose(fp);
+		if (err && errsz) snprintf(err, errsz, "fetch helper wrote no result");
+		return -1;
+	}
+	if (strncmp(head, "OK", 2) == 0) {
+		size_t len = 0;
+		int count = 0;
+		char line[512];
+		while (fgets(line, sizeof line, fp)) {
+			size_t n = strlen(line);
+			while (n && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = '\0';
+			if (!n) continue;
+			if (out && outcap > 0 && len + n + 2 < outcap) {
+				if (len) out[len++] = '\n';
+				memcpy(out + len, line, n);
+				len += n;
+				out[len] = '\0';
+				count++;
+			}
+		}
+		fclose(fp);
+		if (count == 0) {
+			if (err && errsz) snprintf(err, errsz, "index lists no flavors");
+			return -1;
+		}
+		return count;
+	}
+	if (strncmp(head, "ERR", 3) == 0) {
+		size_t el = 0;
+		char line[256];
+		while (fgets(line, sizeof line, fp)) {
+			size_t n = strlen(line);
+			while (n && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = '\0';
+			if (!n) continue;
+			if (err && errsz > 0 && el + n + 2 < errsz) {
+				if (el) err[el++] = ' ';
+				memcpy(err + el, line, n);
+				el += n;
+				err[el] = '\0';
+			}
+		}
+		fclose(fp);
+		if (err && errsz && !err[0]) snprintf(err, errsz, "fetch failed");
+		return -1;
+	}
+	fclose(fp);
+	if (err && errsz) snprintf(err, errsz, "fetch helper wrote an unknown result");
+	return -1;
 }

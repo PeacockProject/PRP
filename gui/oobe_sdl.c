@@ -63,7 +63,8 @@ int main(int argc, char **argv) {
     cfg.screen_h = SDL_VER_RES;
     cfg.scale_pct = scale;
     cfg.device_name = "QEMU x86_64";
-    cfg.flavor = "Arch";
+    cfg.flavor = "arch";
+    cfg.flavor_name = "Arch";
     cfg.root = "/tmp/oobe-root";
     cfg.blueprint_local = local; // sim: render from a local configure.toml, mock the apply
     prp_oobe_show(&cfg);

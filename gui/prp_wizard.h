@@ -23,6 +23,8 @@ typedef struct {
                                   // The wizard fetches <base>/index.toml (verified) for the flavor
                                   // list, so adding a flavor needs no PRP rebuild.
     const char *blueprint_pubkey; // trust anchor for the fetched index (genmirror.pub).
+    void (*run_cmd)(const char *cmd); // async command runner (device: start_cmd)
+    const char *reboot_cmd;       // reboot command passed to run_cmd (device: k_cmd_reboot)
 } prp_wizard_cfg_t;
 
 // Launch the wizard as a full-screen overlay on the active screen.

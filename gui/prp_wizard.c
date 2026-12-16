@@ -6,9 +6,11 @@
 
 #include <ctype.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/reboot.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -39,12 +41,15 @@ static struct {
     // live widgets for the current step (read on Next, then content is cleaned)
     lv_obj_t *dd_flavor, *dd_desktop, *dd_dm, *dd_disk, *dd_ssid;
     lv_obj_t *ta_user, *ta_pass, *ta_host, *ta_psk;
-    lv_obj_t *bar, *log;
+    lv_obj_t *bar, *log, *flavor_status;
 
     // captured choices
     char flavor[32], disk[64], wifi[64];
     bool net_ok;
     char flavors_buf[512];   // flavor list fetched from the genmirror blueprint index (cached)
+    pid_t fetch_pid;
+    lv_timer_t *fetch_timer;
+    char fetch_out_path[96];
 
     lv_timer_t *prog_timer;
     int prog_i;
@@ -59,13 +64,26 @@ static struct {
 
 static int clampi(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
 
-/* HTTPS needs a real date. Devices whose clock is not set by firmware start at
- * 1970; bp_clock_sync() runs prp-ntp before the fetch. If the flag is disabled
- * or NTP is unreachable, skip the remote index and keep the built-in list. */
-static int clock_is_valid(void) { return time(NULL) >= (time_t)1704067200; }
+/* The flavor-index fetch runs in a forked self-exec helper so HTTPS/clock work
+ * never blocks the LVGL thread. Cancelled on Back/close and cleaned on failure;
+ * the built-in cfg.flavors list stays visible until a live list arrives. */
+static void fetch_cancel(void) {
+    if(W.fetch_timer) { lv_timer_del(W.fetch_timer); W.fetch_timer = NULL; }
+    if(W.fetch_pid > 0) {
+        int st;
+        kill(W.fetch_pid, SIGTERM);
+        waitpid(W.fetch_pid, &st, 0);
+        W.fetch_pid = 0;
+    }
+    if(W.fetch_out_path[0]) {
+        unlink(W.fetch_out_path);
+        W.fetch_out_path[0] = '\0';
+    }
+}
 
 static void render_step(void);
 static void wizard_close(void) {
+    fetch_cancel();
     if(W.prog_timer) { lv_timer_del(W.prog_timer); W.prog_timer = NULL; }
     if(W.install_fd >= 0) { close(W.install_fd); W.install_fd = -1; }
     if(W.install_pid > 0) {
@@ -74,7 +92,17 @@ static void wizard_close(void) {
         waitpid(W.install_pid, &st, 0);
         W.install_pid = 0;
     }
-    if(W.root) { lv_obj_del(W.root); W.root = NULL; }
+    if(W.root) {
+        lv_obj_del(W.root);
+        W.root = NULL;
+        W.content = NULL;
+        W.title = NULL;
+        W.stepind = NULL;
+        W.footer = NULL;
+        W.back = NULL;
+        W.next = NULL;
+        W.kb = NULL;
+    }
 }
 
 /* ---- small style helpers ---- */
@@ -101,20 +129,23 @@ static lv_obj_t *mk_label(lv_obj_t *p, const char *txt, const lv_font_t *f, uint
     lv_obj_set_style_text_color(l, lv_color_hex(color), 0);
     return l;
 }
-static lv_obj_t *mk_kicker(lv_obj_t *p, const char *txt) {
-    lv_obj_t *l = mk_label(p, txt, W.f_small, PK_TEAL);
-    lv_obj_set_style_text_letter_space(l, 2, 0);
-    return l;
+static lv_obj_t *mk_field_label(lv_obj_t *p, const char *txt) {
+    return mk_label(p, txt, W.f_small, PK_DIM);
 }
 
 /* ---- keyboard wiring ---- */
+static void kb_show_for(lv_obj_t *ta) {
+    lv_keyboard_set_textarea(W.kb, ta);
+    lv_obj_clear_flag(W.kb, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(W.kb);
+}
 static void ta_event_cb(lv_event_t *e) {
     lv_event_code_t code = lv_event_get_code(e);
     lv_obj_t *ta = lv_event_get_target(e);
-    if(code == LV_EVENT_FOCUSED) {
-        lv_keyboard_set_textarea(W.kb, ta);
-        lv_obj_clear_flag(W.kb, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_move_foreground(W.kb);
+    if(code == LV_EVENT_FOCUSED || code == LV_EVENT_CLICKED) {
+        /* Clicked matters after the keyboard's own hide button: LVGL only sends FOCUSED when the
+         * tapped object changes, and the same textarea is still the last one pressed. */
+        kb_show_for(ta);
     } else if(code == LV_EVENT_DEFOCUSED) {
         lv_obj_add_flag(W.kb, LV_OBJ_FLAG_HIDDEN);
         lv_keyboard_set_textarea(W.kb, NULL);
@@ -124,8 +155,6 @@ static void kb_event_cb(lv_event_t *e) {
     lv_event_code_t code = lv_event_get_code(e);
     if(code == LV_EVENT_READY || code == LV_EVENT_CANCEL) {
         lv_obj_add_flag(W.kb, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_t *ta = lv_keyboard_get_textarea(W.kb);
-        if(ta) lv_obj_clear_state(ta, LV_STATE_FOCUSED);
     }
 }
 
@@ -140,11 +169,14 @@ static lv_obj_t *mk_dropdown(const char *label, const char *opts) {
     lv_obj_set_style_pad_row(wrap, 4, 0);
     lv_obj_set_flex_flow(wrap, LV_FLEX_FLOW_COLUMN);
     lv_obj_clear_flag(wrap, LV_OBJ_FLAG_SCROLLABLE);
-    mk_kicker(wrap, label);
+    mk_field_label(wrap, label);
     lv_obj_t *dd = lv_dropdown_create(wrap);
-    lv_dropdown_set_options(dd, opts && *opts ? opts : "—");
+    lv_dropdown_set_options(dd, opts && *opts ? opts : "(not set)");
     lv_obj_set_width(dd, lv_pct(100));
     lv_obj_set_style_text_font(dd, W.f_body, 0);
+    lv_obj_set_style_text_font(dd, W.f_body == &pk_mono_20 ? &lv_font_montserrat_20
+                                                                : &lv_font_montserrat_16,
+                               LV_PART_INDICATOR);
     return dd;
 }
 /* A labelled text field. */
@@ -158,7 +190,7 @@ static lv_obj_t *mk_textfield(const char *label, const char *placeholder, bool p
     lv_obj_set_style_pad_row(wrap, 4, 0);
     lv_obj_set_flex_flow(wrap, LV_FLEX_FLOW_COLUMN);
     lv_obj_clear_flag(wrap, LV_OBJ_FLAG_SCROLLABLE);
-    mk_kicker(wrap, label);
+    mk_field_label(wrap, label);
     lv_obj_t *ta = lv_textarea_create(wrap);
     lv_textarea_set_one_line(ta, true);
     lv_textarea_set_placeholder_text(ta, placeholder);
@@ -167,22 +199,22 @@ static lv_obj_t *mk_textfield(const char *label, const char *placeholder, bool p
     lv_obj_set_style_text_font(ta, W.f_body, 0);
     lv_obj_add_event_cb(ta, ta_event_cb, LV_EVENT_FOCUSED, NULL);
     lv_obj_add_event_cb(ta, ta_event_cb, LV_EVENT_DEFOCUSED, NULL);
+    lv_obj_add_event_cb(ta, ta_event_cb, LV_EVENT_CLICKED, NULL);
     return ta;
 }
 
 /* ---- steps ---- */
 static void render_welcome(void) {
-    char line[160];
-    mk_kicker(W.content, "ON-DEVICE INSTALL");
-    mk_label(W.content, "Install PeacockOS", W.f_title, PK_CREAM);
-    snprintf(line, sizeof(line), "This will install a fresh PeacockOS system on your %s, "
+    char line[200];
+    snprintf(line, sizeof(line), "This will install a fresh PeacockOS system on %s, "
              "straight to its storage. It downloads everything it needs over the network, "
-             "so no computer is required.", W.cfg.device_name ? W.cfg.device_name : "device");
+             "so no computer is required.",
+             W.cfg.device_name && *W.cfg.device_name ? W.cfg.device_name : "this device");
     lv_obj_t *b = mk_label(W.content, line, W.f_small, PK_DIM);
     lv_obj_set_width(b, lv_pct(100));
     lv_label_set_long_mode(b, LV_LABEL_LONG_WRAP);
     lv_obj_t *warn = mk_label(W.content,
-        "Heads up: installing replaces what's on the target partition. Your call.", W.f_small, PK_VIOLET);
+        "Heads up: installing replaces what's on the target partition. Your call.", W.f_small, PK_WARN);
     lv_obj_set_width(warn, lv_pct(100));
     lv_label_set_long_mode(warn, LV_LABEL_LONG_WRAP);
 }
@@ -193,8 +225,6 @@ static void net_setup_btn_cb(lv_event_t *e) {
 }
 
 static void render_network(void) {
-    mk_kicker(W.content, "STEP · NETWORK");
-    mk_label(W.content, "Get online", W.f_title, PK_CREAM);
     lv_obj_t *b = mk_label(W.content,
         "PeacockOS is downloaded over the network. Connect to Wi-Fi here, or just continue "
         "if you're already on wired/USB.",
@@ -220,55 +250,126 @@ static void render_network(void) {
     lv_label_set_long_mode(status, LV_LABEL_LONG_WRAP);
 }
 
-static void render_options(void) {
-    mk_kicker(W.content, "STEP · OPTIONS");
-    mk_label(W.content, "Set it up", W.f_title, PK_CREAM);
+static void flavor_fetch_cleanup(void) {
+    if(W.fetch_timer) { lv_timer_del(W.fetch_timer); W.fetch_timer = NULL; }
+    W.fetch_pid = 0;
+    if(W.fetch_out_path[0]) {
+        unlink(W.fetch_out_path);
+        W.fetch_out_path[0] = '\0';
+    }
+}
 
+static void flavor_fetch_poll(lv_timer_t *t) {
+    (void)t;
+    if(W.fetch_pid <= 0) { flavor_fetch_cleanup(); return; }
+    int st = 0;
+    pid_t r = waitpid(W.fetch_pid, &st, WNOHANG);
+    if(r == 0) return;
+    if(r < 0) {
+        flavor_fetch_cleanup();
+        if(W.step == ST_OPTIONS && W.flavor_status) {
+            lv_obj_clear_flag(W.flavor_status, LV_OBJ_FLAG_HIDDEN);
+            lv_label_set_text(W.flavor_status, "Couldn't load the live flavor list. Showing the built-in list.");
+        }
+        return;
+    }
+    W.fetch_pid = 0;
+    char err[256];
+    err[0] = '\0';
+    int n = bp_fetch_flavors_read(W.fetch_out_path, W.flavors_buf, sizeof W.flavors_buf, err, sizeof err);
+    int ok = WIFEXITED(st) && WEXITSTATUS(st) == 0 && n > 0;
+    flavor_fetch_cleanup();
+    if(ok) {
+        if(W.step == ST_OPTIONS && W.dd_flavor) lv_dropdown_set_options(W.dd_flavor, W.flavors_buf);
+        if(W.step == ST_OPTIONS && W.flavor_status) {
+            lv_label_set_text(W.flavor_status, "");
+            lv_obj_add_flag(W.flavor_status, LV_OBJ_FLAG_HIDDEN);
+        }
+    } else {
+        W.flavors_buf[0] = '\0';
+        if(W.step == ST_OPTIONS && W.flavor_status) {
+            char msg[320];
+            snprintf(msg, sizeof msg, "Couldn't load the live flavor list (%s). Showing the built-in list.",
+                     err[0] ? err : "fetch failed");
+            lv_obj_clear_flag(W.flavor_status, LV_OBJ_FLAG_HIDDEN);
+            lv_label_set_text(W.flavor_status, msg);
+        }
+    }
+}
+
+static void flavor_fetch_start(void) {
+    if(W.flavors_buf[0] || W.fetch_pid > 0) return;
+    if(!W.cfg.blueprint_base_url || !*W.cfg.blueprint_base_url ||
+       !W.cfg.blueprint_pubkey || !*W.cfg.blueprint_pubkey) return;
+    snprintf(W.fetch_out_path, sizeof W.fetch_out_path, "/tmp/prp-bp-flavors-%d.out", (int)getpid());
+    W.fetch_pid = bp_fetch_flavors_async(W.cfg.blueprint_base_url,
+                                         W.cfg.blueprint_pubkey, W.fetch_out_path);
+    if(W.fetch_pid <= 0) {
+        W.fetch_out_path[0] = '\0';
+        if(W.flavor_status) {
+            lv_obj_clear_flag(W.flavor_status, LV_OBJ_FLAG_HIDDEN);
+            lv_label_set_text(W.flavor_status,
+                              "Couldn't start the live flavor fetch. Showing the built-in list.");
+        }
+        return;
+    }
+    if(W.flavor_status) {
+        lv_obj_clear_flag(W.flavor_status, LV_OBJ_FLAG_HIDDEN);
+        lv_label_set_text(W.flavor_status, "Fetching the latest flavors...");
+    }
+    if(!W.fetch_timer) W.fetch_timer = lv_timer_create(flavor_fetch_poll, 200, NULL);
+}
+
+static void render_options(void) {
     /* PRP asks ONLY what the install itself needs: the flavor (list fetched from the genmirror
      * blueprints) and the target disk. There is deliberately NO init-system question: the base
      * runs no service manager (peacock-init IS PID 1) and the flavor's own init is autodetected.
      * Account, hostname, desktop, login manager and timezone are all asked FRESH by the first-boot
      * OOBE — driven by the flavor's blueprint — so they are deliberately not here. */
-    /* Fetch the flavor list from genmirror's blueprint index now that the network step is done —
-     * so adding a flavor never needs a PRP rebuild. Cached after the first fetch; on failure (or
-     * no base URL) falls back to the built-in cfg.flavors. */
-    const char *flavors = W.cfg.flavors;
-    if(W.cfg.blueprint_base_url && *W.cfg.blueprint_base_url && W.cfg.blueprint_pubkey)
-        bp_clock_sync();
-    if(W.cfg.blueprint_base_url && *W.cfg.blueprint_base_url && W.cfg.blueprint_pubkey &&
-       clock_is_valid()) {
-        if(!W.flavors_buf[0]) {
-            char err[256];
-            bp_fetch_flavors(W.cfg.blueprint_base_url, W.cfg.blueprint_pubkey,
-                             W.flavors_buf, sizeof W.flavors_buf, err, sizeof err);
-        }
-        if(W.flavors_buf[0]) flavors = W.flavors_buf;
-    }
+    /* Fetch the flavor list from genmirror's blueprint index in the background once the network
+     * step is done, so adding a flavor never needs a PRP rebuild. Cached after the first fetch;
+     * while loading (or on failure) the built-in cfg.flavors list stays available. */
+    const char *flavors = W.flavors_buf[0] ? W.flavors_buf : W.cfg.flavors;
     W.dd_flavor = mk_dropdown("FLAVOR", flavors);
     W.dd_disk   = mk_dropdown("INSTALL TO", W.cfg.disks);
+    if(W.cfg.blueprint_base_url && *W.cfg.blueprint_base_url &&
+       W.cfg.blueprint_pubkey && *W.cfg.blueprint_pubkey) {
+        W.flavor_status = mk_label(W.content, "", W.f_small, PK_DIM);
+        lv_obj_set_width(W.flavor_status, lv_pct(100));
+        lv_label_set_long_mode(W.flavor_status, LV_LABEL_LONG_WRAP);
+        if(W.flavors_buf[0]) {
+            lv_obj_add_flag(W.flavor_status, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_label_set_text(W.flavor_status, "Fetching the latest flavors...");
+        }
+    }
+    flavor_fetch_start();
 }
 
 static void summary_row(const char *k, const char *v) {
     lv_obj_t *row = lv_obj_create(W.content);
     lv_obj_set_width(row, lv_pct(100));
     lv_obj_set_height(row, LV_SIZE_CONTENT);
-    style_card(row);
-    lv_obj_set_style_pad_all(row, clampi(W.gap, 10, 16), 0);
+    lv_obj_set_style_bg_opa(row, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_color(row, lv_color_hex(PK_LINE), 0);
+    lv_obj_set_style_border_width(row, 1, 0);
+    lv_obj_set_style_border_side(row, LV_BORDER_SIDE_BOTTOM, 0);
+    lv_obj_set_style_radius(row, 0, 0);
+    lv_obj_set_style_pad_hor(row, 0, 0);
+    lv_obj_set_style_pad_ver(row, clampi(W.gap, 8, 14), 0);
     lv_obj_set_style_pad_column(row, 10, 0);
     lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_clear_flag(row, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_t *kl = mk_kicker(row, k);
+    lv_obj_t *kl = mk_field_label(row, k);
     lv_obj_set_width(kl, lv_pct(42));
-    lv_obj_t *vl = mk_label(row, (v && *v) ? v : "—", W.f_body, PK_CREAM);
+    lv_obj_t *vl = mk_label(row, (v && *v) ? v : "Not set", W.f_body, PK_CREAM);
     lv_obj_set_flex_grow(vl, 1);
     lv_label_set_long_mode(vl, LV_LABEL_LONG_DOT);
 }
 
 static void render_confirm(void) {
     char net[96];
-    mk_kicker(W.content, "STEP · CONFIRM");
-    mk_label(W.content, "Ready to install", W.f_title, PK_CREAM);
     summary_row("DEVICE", W.cfg.device_name);
     snprintf(net, sizeof(net), W.net_ok ? "Wi-Fi: %s" : "%s", W.net_ok ? W.wifi : "Wired / continue");
     summary_row("NETWORK", net);
@@ -351,7 +452,7 @@ static void parse_install_line(char *line) {
     } else if(strncmp(line, "STEP ", 5) == 0) {
         char *t = line + 5;  /* skip the "<i> <total> " tokens */
         for(int k = 0; k < 2; k++) { char *sp = strchr(t, ' '); if(sp) t = sp + 1; }
-        char buf[160]; snprintf(buf, sizeof(buf), "%s %s", LV_SYMBOL_RIGHT, t);
+        char buf[160]; snprintf(buf, sizeof(buf), "- %s", t);
         wlog(buf);
     } else if(strncmp(line, "LOG ", 4) == 0) {
         char buf[200]; snprintf(buf, sizeof(buf), "   %s", line + 4);
@@ -360,7 +461,7 @@ static void parse_install_line(char *line) {
         if(W.bar) lv_bar_set_value(W.bar, 100, LV_ANIM_ON);
         install_finish(1);
     } else if(strncmp(line, "ERROR ", 6) == 0) {
-        char buf[220]; snprintf(buf, sizeof(buf), "%s %s", LV_SYMBOL_WARNING, line + 6);
+        char buf[220]; snprintf(buf, sizeof(buf), "! %s", line + 6);
         wlog(buf);
         install_finish(0);  /* stay on the progress page showing the failure */
     }
@@ -413,17 +514,12 @@ static void start_real_install(void) {
 }
 
 static void render_progress(void) {
-    mk_kicker(W.content, "INSTALLING");
-    mk_label(W.content, "Hang tight", W.f_title, PK_CREAM);
-
     W.bar = lv_bar_create(W.content);
     lv_obj_set_width(W.bar, lv_pct(100));
     lv_obj_set_height(W.bar, 12);
     lv_obj_set_style_radius(W.bar, 6, 0);
     lv_obj_set_style_bg_color(W.bar, lv_color_hex(PK_PANEL2), LV_PART_MAIN);
     lv_obj_set_style_bg_color(W.bar, lv_color_hex(PK_TEAL), LV_PART_INDICATOR);
-    lv_obj_set_style_bg_grad_color(W.bar, lv_color_hex(PK_VIOLET), LV_PART_INDICATOR);
-    lv_obj_set_style_bg_grad_dir(W.bar, LV_GRAD_DIR_HOR, LV_PART_INDICATOR);
     lv_bar_set_value(W.bar, 0, LV_ANIM_OFF);
 
     lv_obj_t *box = lv_obj_create(W.content);
@@ -445,7 +541,7 @@ static void render_progress(void) {
     W.install_fd = -1;
     W.install_pid = 0;
     if(prp_install_present()) {
-        wlog("Starting installer…");
+        wlog("Starting installer...");
         start_real_install();          // device: real prp-install + protocol parse
     } else {
         W.prog_timer = lv_timer_create(prog_timer_cb, 650, NULL);  // sim: mock
@@ -454,11 +550,19 @@ static void render_progress(void) {
 
 static void done_close_cb(lv_event_t *e) { (void)e; wizard_close(); }
 
+static void reboot_now_cb(lv_event_t *e) {
+    (void)e;
+    if(W.cfg.run_cmd && W.cfg.reboot_cmd && *W.cfg.reboot_cmd) {
+        W.cfg.run_cmd(W.cfg.reboot_cmd);
+    } else {
+        sync();
+        reboot(RB_AUTOBOOT);
+    }
+    wizard_close();
+}
+
 static void render_done(void) {
     lv_obj_set_flex_align(W.content, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    mk_kicker(W.content, "DONE");
-    lv_obj_t *t = mk_label(W.content, "PeacockOS installed", W.f_title, PK_CREAM);
-    lv_obj_set_style_text_align(t, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_t *b = mk_label(W.content,
         "Reboot to start your new system. If something's off, you can always come back to recovery.",
         W.f_small, PK_DIM);
@@ -472,7 +576,7 @@ static void render_done(void) {
     lv_obj_t *rl = mk_label(reboot, "Reboot now", W.f_body, PK_CREAM);
     lv_obj_center(rl);
     style_btn(reboot, rl, true);
-    lv_obj_add_event_cb(reboot, done_close_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(reboot, reboot_now_cb, LV_EVENT_CLICKED, NULL);
 
     lv_obj_t *back = lv_btn_create(W.content);
     lv_obj_set_width(back, lv_pct(70));
@@ -506,6 +610,8 @@ static void next_cb(lv_event_t *e) {
 }
 static void back_cb(lv_event_t *e) {
     (void)e;
+    if(W.step == ST_WELCOME) { wizard_close(); return; }
+    if(W.step == ST_OPTIONS) fetch_cancel();
     if(W.step > ST_WELCOME) { W.step--; render_step(); }
 }
 
@@ -520,20 +626,25 @@ static void set_footer(bool show_back, const char *next_txt, bool footer_visible
 static void render_step(void) {
     // reset content container defaults each render (done step re-centers it)
     lv_obj_clean(W.content);
+    W.dd_flavor = W.dd_desktop = W.dd_dm = W.dd_disk = W.dd_ssid = NULL;
+    W.ta_user = W.ta_pass = W.ta_host = W.ta_psk = NULL;
+    W.bar = NULL;
+    W.log = NULL;
+    W.flavor_status = NULL;
     lv_obj_set_flex_align(W.content, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
     lv_obj_set_scroll_dir(W.content, LV_DIR_VER);
 
     char ind[24];
-    snprintf(ind, sizeof(ind), "STEP %d / %d", W.step + 1, ST_DONE);
+    snprintf(ind, sizeof(ind), "STEP %d / %d", W.step + 1, ST_COUNT);
     lv_label_set_text(W.stepind, ind);
 
     switch(W.step) {
-        case ST_WELCOME:  lv_label_set_text(W.title, "Welcome");  render_welcome();  set_footer(false, "Get started", true); break;
-        case ST_NETWORK:  lv_label_set_text(W.title, "Network");  render_network();  set_footer(true, "Continue", true); break;
-        case ST_OPTIONS:  lv_label_set_text(W.title, "Options");  render_options();  set_footer(true, "Review", true); break;
-        case ST_CONFIRM:  lv_label_set_text(W.title, "Confirm");  render_confirm();  set_footer(true, "Install", true); break;
-        case ST_PROGRESS: lv_label_set_text(W.title, "Installing"); render_progress(); set_footer(false, "", false); break;
-        case ST_DONE:     lv_label_set_text(W.title, "Done");     render_done();     set_footer(false, "", false); break;
+        case ST_WELCOME:  lv_label_set_text(W.title, "Install PeacockOS"); render_welcome();  set_footer(true, "Get started", true); break;
+        case ST_NETWORK:  lv_label_set_text(W.title, "Get online");        render_network();  set_footer(true, "Continue", true); break;
+        case ST_OPTIONS:  lv_label_set_text(W.title, "Set it up");         render_options();  set_footer(true, "Review", true); break;
+        case ST_CONFIRM:  lv_label_set_text(W.title, "Ready to install");  render_confirm();  set_footer(true, "Install", true); break;
+        case ST_PROGRESS: lv_label_set_text(W.title, "Hang tight");        render_progress(); set_footer(false, "", false); break;
+        case ST_DONE:     lv_label_set_text(W.title, "PeacockOS installed"); render_done();   set_footer(false, "", false); break;
         default: break;
     }
     // primary accent on the Confirm step's Install button
@@ -558,8 +669,6 @@ void prp_wizard_show(const prp_wizard_cfg_t *cfg) {
     lv_obj_set_size(W.root, w, h);
     lv_obj_center(W.root);
     lv_obj_set_style_bg_color(W.root, lv_color_hex(PK_BG), 0);
-    lv_obj_set_style_bg_grad_color(W.root, lv_color_hex(0x0A1018), 0);
-    lv_obj_set_style_bg_grad_dir(W.root, LV_GRAD_DIR_VER, 0);
     lv_obj_set_style_bg_opa(W.root, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(W.root, 0, 0);
     lv_obj_set_style_radius(W.root, 0, 0);
@@ -578,8 +687,10 @@ void prp_wizard_show(const prp_wizard_cfg_t *cfg) {
     lv_obj_set_style_pad_row(header, 2, 0);
     lv_obj_set_flex_flow(header, LV_FLEX_FLOW_COLUMN);
     lv_obj_clear_flag(header, LV_OBJ_FLAG_SCROLLABLE);
-    W.stepind = mk_kicker(header, "STEP 1 / 5");
-    W.title = mk_label(header, "Welcome", W.f_title, PK_CREAM);
+    char ind[24];
+    snprintf(ind, sizeof(ind), "STEP 1 / %d", ST_COUNT);
+    W.stepind = mk_field_label(header, ind);
+    W.title = mk_label(header, "Install PeacockOS", W.f_title, PK_CREAM);
 
     // content (scrolls)
     W.content = lv_obj_create(W.root);

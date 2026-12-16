@@ -44,20 +44,31 @@ if [[ ! -d "$LVGL_DIR" ]]; then
   tar -xzf "$LVGL_TARBALL" -C "$SRC_DIR"
 fi
 
+# The simulator renders the DEPLOYED OOBE sources (peacock-ports/base/peacock-oobe), so
+# layout/copy fixes on device are what the host build exercises. Only oobe_sdl.c is PRP-local.
+OOBE_ROOT="$(cd "$PRP_ROOT/../peacock-ports/base/peacock-oobe" 2>/dev/null && pwd)" \
+  || die "deployed OOBE sources not found at $PRP_ROOT/../peacock-ports/base/peacock-oobe"
+
 OUT_BIN="$OUT_BIN_DIR/oobe-gui-host"
-if false && [[ -f "$OUT_BIN" \
-  && "$OUT_BIN" -nt "$PRP_ROOT/gui/prp_gui_sdl.c" \
-  && "$OUT_BIN" -nt "$PRP_ROOT/gui/prp_ui.c" \
-  && "$OUT_BIN" -nt "$PRP_ROOT/gui/prp_ui.h" \
-  && "$OUT_BIN" -nt "$PRP_ROOT/gui/prp_wizard.c" \
-  && "$OUT_BIN" -nt "$PRP_ROOT/gui/prp_wizard.h" \
-  && "$OUT_BIN" -nt "$PRP_ROOT/gui/prp_net_ui.c" \
-  && "$OUT_BIN" -nt "$PRP_ROOT/gui/prp_net_ui.h" \
-  && "$OUT_BIN" -nt "$PRP_ROOT/gui/prp_theme.h" \
-  && "$OUT_BIN" -nt "$PRP_ROOT/gui/lv_conf.h" \
-  && "$OUT_BIN" -nt "$PRP_ROOT/gui/prp_logo.c" \
-  && "$OUT_BIN" -nt "$PRP_ROOT/gui/prp_logo.h" \
-  && "$OUT_BIN" -nt "$PRP_ROOT/gui/lv_conf.h" \
+if [[ -f "$OUT_BIN" \
+  && "$OUT_BIN" -nt "$PRP_ROOT/gui/oobe_sdl.c" \
+  && "$OUT_BIN" -nt "$OOBE_ROOT/oobe_wizard.c" \
+  && "$OUT_BIN" -nt "$OOBE_ROOT/oobe_wizard.h" \
+  && "$OUT_BIN" -nt "$OOBE_ROOT/prp_net_ui.c" \
+  && "$OUT_BIN" -nt "$OOBE_ROOT/prp_net_ui.h" \
+  && "$OUT_BIN" -nt "$OOBE_ROOT/blueprint.c" \
+  && "$OUT_BIN" -nt "$OOBE_ROOT/blueprint.h" \
+  && "$OUT_BIN" -nt "$OOBE_ROOT/bp_verify.c" \
+  && "$OUT_BIN" -nt "$OOBE_ROOT/bp_verify.h" \
+  && "$OUT_BIN" -nt "$OOBE_ROOT/toml.c" \
+  && "$OUT_BIN" -nt "$OOBE_ROOT/toml.h" \
+  && "$OUT_BIN" -nt "$OOBE_ROOT/tweetnacl.c" \
+  && "$OUT_BIN" -nt "$OOBE_ROOT/prp_theme.h" \
+  && "$OUT_BIN" -nt "$OOBE_ROOT/lv_conf.h" \
+  && "$OUT_BIN" -nt "$OOBE_ROOT/pk_serif_30.c" \
+  && "$OUT_BIN" -nt "$OOBE_ROOT/pk_serif_44.c" \
+  && "$OUT_BIN" -nt "$OOBE_ROOT/pk_mono_16.c" \
+  && "$OUT_BIN" -nt "$OOBE_ROOT/pk_mono_20.c" \
   ]]; then
   echo "gui-host: using cached $OUT_BIN"
   ls -lh "$OUT_BIN"
@@ -84,16 +95,16 @@ mapfile -t LVGL_SRCS < <(find "$LVGL_DIR/src" -type f -name '*.c' | sort)
 
 SRCS=(
   "${LVGL_SRCS[@]}"
-  "$PRP_ROOT/gui/prp_logo.c"
-  "$PRP_ROOT/gui/fonts/pk_serif_30.c"
-  "$PRP_ROOT/gui/fonts/pk_serif_44.c"
-  "$PRP_ROOT/gui/fonts/pk_mono_16.c"
-  "$PRP_ROOT/gui/fonts/pk_mono_20.c"
-  "$PRP_ROOT/gui/blueprint.c"
-  "$PRP_ROOT/gui/toml.c"
-  "$PRP_ROOT/gui/bp_verify.c"
-  "$PRP_ROOT/gui/tweetnacl.c"
-  "$PRP_ROOT/gui/oobe_wizard.c"
+  "$OOBE_ROOT/pk_serif_30.c"
+  "$OOBE_ROOT/pk_serif_44.c"
+  "$OOBE_ROOT/pk_mono_16.c"
+  "$OOBE_ROOT/pk_mono_20.c"
+  "$OOBE_ROOT/blueprint.c"
+  "$OOBE_ROOT/toml.c"
+  "$OOBE_ROOT/bp_verify.c"
+  "$OOBE_ROOT/tweetnacl.c"
+  "$OOBE_ROOT/prp_net_ui.c"
+  "$OOBE_ROOT/oobe_wizard.c"
   "$PRP_ROOT/gui/oobe_sdl.c"
 )
 
@@ -101,6 +112,7 @@ INCS=(
   "-I$INC_ROOT"
   "-I$LVGL_ABS/include"
   "-I$LVGL_ABS/src"
+  "-I$OOBE_ROOT"
 )
 
 # SDL2 flags from the host system.

@@ -32,6 +32,7 @@
 #define SDL_ZOOM 1
 #endif
 
+#include "blueprint.h"
 #include "prp_flavor_ui.h"
 #include "prp_ui.h"
 #include "prp_wizard.h"
@@ -175,6 +176,8 @@ int main(int argc, char **argv) {
     /* posix_spawn children inherit PATH; set it once before any render threads
      * start. The fork child must not call setenv itself. */
     setenv("PATH", "/usr/bin:/bin:/usr/sbin:/sbin", 1);
+    if(argc == 5 && strcmp(argv[1], "--fetch-flavors") == 0)
+        return bp_fetch_flavors_file(argv[2], argv[3], argv[4]) == 0 ? 0 : 1;
     signal(SIGINT, on_sig);
     signal(SIGTERM, on_sig);
 
@@ -248,9 +251,17 @@ int main(int argc, char **argv) {
     g_wiz.scale_pct = g_scale_pct;
     g_wiz.device_name = "QEMU x86_64";
     g_wiz.device_codename = "qemu-x86_64";
+    g_wiz.run_cmd = sim_run_cmd;
+    g_wiz.reboot_cmd = "@sim:Reboot";
     g_wiz.flavors = "Arch\nDebian\nAlpine";
     g_wiz.disks = "Internal storage (sda)";
-    g_wiz.wifi_ssids = "PeacockNet\nHome Wi-Fi 5G\nguest\n(other…)";
+    /* Mock scan rows may carry "<signal>\t<security>\t" metadata or plain SSIDs. */
+    g_wiz.wifi_ssids = getenv("PRP_GUI_WIFI_MOCK");
+    if(!g_wiz.wifi_ssids || !*g_wiz.wifi_ssids)
+        g_wiz.wifi_ssids = "-52\twpa2\tPeacockNet\n"
+                           "-61\twpa3\tHome Wi-Fi 5G\n"
+                           "-74\topen\tguest\n"
+                           "-83\twep\tCafe Guest";
     /* Set PRP_BP_BASE + PRP_BP_PUBKEY to exercise the live flavor-index fetch in the sim. */
     g_wiz.blueprint_base_url = getenv("PRP_BP_BASE");
     g_wiz.blueprint_pubkey = getenv("PRP_BP_PUBKEY");

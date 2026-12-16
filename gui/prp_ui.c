@@ -15,12 +15,11 @@
 #include "prp_theme.h"
 #include "prp_ui.h"
 
-// peacock-maximal type: Instrument Serif headings, Space Mono everything else.
+// Instrument Serif headings, Space Mono body.
 LV_FONT_DECLARE(pk_serif_30);
 LV_FONT_DECLARE(pk_serif_44);
 LV_FONT_DECLARE(pk_mono_16);
 LV_FONT_DECLARE(pk_mono_20);
-LV_FONT_DECLARE(pk_mono_26);
 
 static prp_ui_cfg_t g_cfg;
 
@@ -82,14 +81,13 @@ static const lv_font_t *pick_font_title(int scale_pct, int w, int h) {
     return is_large(scale_pct, w, h) ? &pk_serif_44 : &pk_serif_30;
 }
 
-// Space Mono for kickers/labels.
+// Space Mono for labels, hints, and body copy: one scale across all GUI screens.
 static const lv_font_t *pick_font_hint(int scale_pct, int w, int h) {
     return is_large(scale_pct, w, h) ? &pk_mono_20 : &pk_mono_16;
 }
 
-// Space Mono for button labels + console body.
 static const lv_font_t *pick_font_body(int scale_pct, int w, int h) {
-    return is_large(scale_pct, w, h) ? &pk_mono_26 : &pk_mono_20;
+    return is_large(scale_pct, w, h) ? &pk_mono_20 : &pk_mono_16;
 }
 
 void prp_ui_log_append(const char *s, size_t n) {
@@ -245,44 +243,47 @@ void prp_ui_power_menu_show(void) {
     lv_obj_add_event_cb(g_pwr_overlay, power_menu_bg_cb, LV_EVENT_CLICKED, NULL);
 
     const int dlg_w = clampi(w - 2 * margin, 360, 720);
-    const int dlg_h = clampi(h / 3, 240, 560);
     lv_obj_t *dlg = lv_obj_create(g_pwr_overlay);
-    lv_obj_set_size(dlg, dlg_w, dlg_h);
+    lv_obj_set_width(dlg, dlg_w);
+    lv_obj_set_height(dlg, LV_SIZE_CONTENT);
     lv_obj_center(dlg);
     lv_obj_set_style_bg_color(dlg, lv_color_hex(PK_PANEL), 0);
     lv_obj_set_style_bg_opa(dlg, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_color(dlg, lv_color_hex(PK_TEAL), 0);
-    lv_obj_set_style_border_width(dlg, 2, 0);
+    lv_obj_set_style_border_width(dlg, 0, 0);
     lv_obj_set_style_radius(dlg, 16, 0);
     lv_obj_set_style_pad_all(dlg, gap, 0);
-    lv_obj_set_style_pad_gap(dlg, gap, 0);
+    lv_obj_set_style_pad_row(dlg, gap, 0);
     lv_obj_set_flex_flow(dlg, LV_FLEX_FLOW_COLUMN);
+    lv_obj_clear_flag(dlg, LV_OBJ_FLAG_SCROLLABLE);
 
     lv_obj_t *ttl = lv_label_create(dlg);
     lv_label_set_text(ttl, "Power");
     lv_obj_set_style_text_color(ttl, lv_color_hex(PK_CREAM), 0);
     lv_obj_set_style_text_font(ttl, font_title, 0);
-    lv_obj_align(ttl, LV_ALIGN_TOP_MID, 0, 0);
 
     for(int i = 0; i < g_cfg.n_power; i++) {
         const prp_ui_item_t *it = &g_cfg.power_items[i];
         bool ghost = (it->cmd == NULL);   // Cancel = quiet/ghost row
         lv_obj_t *btn = lv_btn_create(dlg);
         lv_obj_set_width(btn, lv_pct(100));
-        lv_obj_set_height(btn, clampi(h / 14, 72, 160));
-        lv_obj_set_style_bg_color(btn, lv_color_hex(PK_PANEL2), 0);
-        lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, 0);
-        lv_obj_set_style_border_color(btn, lv_color_hex(ghost ? PK_LINE : PK_TEAL), 0);
-        lv_obj_set_style_border_width(btn, 2, 0);
-        lv_obj_set_style_radius(btn, 12, 0);
-        lv_obj_set_style_bg_color(btn, lv_color_hex(PK_TEALDK), LV_STATE_PRESSED);
+        lv_obj_set_height(btn, clampi(h / 14, 64, 130));
+        lv_obj_set_style_bg_opa(btn, LV_OPA_TRANSP, 0);
+        lv_obj_set_style_bg_color(btn, lv_color_hex(PK_PANEL2), LV_STATE_PRESSED);
+        lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, LV_STATE_PRESSED);
+        lv_obj_set_style_border_color(btn, lv_color_hex(PK_LINE), 0);
+        lv_obj_set_style_border_width(btn, 1, 0);
+        lv_obj_set_style_border_side(btn, LV_BORDER_SIDE_BOTTOM, 0);
+        lv_obj_set_style_border_color(btn, lv_color_hex(PK_TEAL), LV_STATE_PRESSED);
+        lv_obj_set_style_radius(btn, 0, 0);
+        lv_obj_set_style_pad_hor(btn, 0, 0);
+        lv_obj_set_style_pad_ver(btn, 4, 0);
         lv_obj_add_event_cb(btn, power_menu_cmd_cb, LV_EVENT_CLICKED, (void *)it->cmd);
 
         lv_obj_t *lab = lv_label_create(btn);
         lv_label_set_text(lab, it->label);
         lv_obj_set_style_text_font(lab, font_body, 0);
         lv_obj_set_style_text_color(lab, lv_color_hex(ghost ? PK_DIM : PK_CREAM), 0);
-        lv_obj_center(lab);
+        lv_obj_align(lab, LV_ALIGN_LEFT_MID, 0, 0);
     }
 }
 
@@ -292,42 +293,35 @@ static void appbar_long_press_cb(lv_event_t *e) {
 }
 
 static lv_obj_t *g_why_overlay = NULL;
-static lv_obj_t *g_splash = NULL;
 
-/* One action row: icon chip + serif title + mono description + teal chevron. */
-static void make_action_row(lv_obj_t *list, int gap, int chip, const char *icon, const char *label,
+/* One action row: icon + serif title + mono description on a flat bottom-ruled row. */
+static void make_action_row(lv_obj_t *list, int gap, const char *icon, const char *label,
                             const char *desc, const lv_font_t *title_f, const lv_font_t *desc_f,
-                            const lv_font_t *chev_f, lv_event_cb_t cb, void *ud) {
+                            lv_event_cb_t cb, void *ud) {
     lv_obj_t *row = lv_btn_create(list);
     lv_obj_set_width(row, lv_pct(100));
     lv_obj_set_height(row, LV_SIZE_CONTENT);
-    lv_obj_set_style_bg_color(row, lv_color_hex(PK_PANEL), 0);
-    lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_opa(row, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_bg_color(row, lv_color_hex(PK_PANEL2), LV_STATE_PRESSED);
+    lv_obj_set_style_bg_opa(row, LV_OPA_COVER, LV_STATE_PRESSED);
     lv_obj_set_style_border_color(row, lv_color_hex(PK_LINE), 0);
     lv_obj_set_style_border_width(row, 1, 0);
-    lv_obj_set_style_radius(row, 14, 0);
-    lv_obj_set_style_pad_all(row, clampi(gap, 12, 18), 0);
-    lv_obj_set_style_pad_column(row, clampi(gap, 12, 18), 0);
+    lv_obj_set_style_border_side(row, LV_BORDER_SIDE_BOTTOM, 0);
     lv_obj_set_style_border_color(row, lv_color_hex(PK_TEAL), LV_STATE_PRESSED);
-    lv_obj_set_style_bg_color(row, lv_color_hex(PK_TEALDK), LV_STATE_PRESSED);
+    lv_obj_set_style_radius(row, 0, 0);
+    lv_obj_set_style_pad_hor(row, 0, 0);
+    lv_obj_set_style_pad_ver(row, clampi(gap, 12, 18), 0);
+    lv_obj_set_style_pad_column(row, clampi(gap, 12, 18), 0);
     lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_clear_flag(row, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_event_cb(row, cb, LV_EVENT_CLICKED, ud);
 
     if(icon) {
-        lv_obj_t *chipc = lv_obj_create(row);
-        lv_obj_set_size(chipc, chip, chip);
-        lv_obj_set_style_bg_color(chipc, lv_color_hex(PK_TEALDK), 0);
-        lv_obj_set_style_bg_opa(chipc, LV_OPA_COVER, 0);
-        lv_obj_set_style_border_width(chipc, 0, 0);
-        lv_obj_set_style_radius(chipc, 12, 0);
-        lv_obj_set_style_pad_all(chipc, 0, 0);
-        lv_obj_clear_flag(chipc, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_t *ic = lv_label_create(chipc);
+        lv_obj_t *ic = lv_label_create(row);
         lv_label_set_text(ic, icon);
         lv_obj_set_style_text_font(ic, &lv_font_montserrat_28, 0);
-        lv_obj_set_style_text_color(ic, lv_color_hex(PK_TEAL), 0);
-        lv_obj_center(ic);
+        lv_obj_set_style_text_color(ic, lv_color_hex(PK_DIM), 0);
     }
 
     lv_obj_t *txt = lv_obj_create(row);
@@ -351,11 +345,6 @@ static void make_action_row(lv_obj_t *list, int gap, int chip, const char *icon,
         lv_obj_set_style_text_font(d, desc_f, 0);
         lv_obj_set_style_text_color(d, lv_color_hex(PK_DIM), 0);
     }
-
-    lv_obj_t *chev = lv_label_create(row);
-    lv_label_set_text(chev, "→");
-    lv_obj_set_style_text_font(chev, chev_f, 0);
-    lv_obj_set_style_text_color(chev, lv_color_hex(PK_TEAL), 0);
 }
 
 static void why_overlay_hide(void) {
@@ -381,8 +370,6 @@ static void why_overlay_show(void) {
     lv_obj_set_size(g_why_overlay, w, h);
     lv_obj_center(g_why_overlay);
     lv_obj_set_style_bg_color(g_why_overlay, lv_color_hex(PK_BG), 0);
-    lv_obj_set_style_bg_grad_color(g_why_overlay, lv_color_hex(0x0A1018), 0);
-    lv_obj_set_style_bg_grad_dir(g_why_overlay, LV_GRAD_DIR_VER, 0);
     lv_obj_set_style_bg_opa(g_why_overlay, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(g_why_overlay, 0, 0);
     lv_obj_set_style_radius(g_why_overlay, 0, 0);
@@ -397,7 +384,7 @@ static void why_overlay_show(void) {
     const int content_w = w - 2 * (margin + gap);
 
     lv_obj_t *ttl = lv_label_create(g_why_overlay);
-    lv_label_set_text(ttl, "Why am I here?");
+    lv_label_set_text(ttl, "Why am I in recovery?");
     lv_obj_set_style_text_font(ttl, ft, 0);
     lv_obj_set_style_text_color(ttl, lv_color_hex(PK_CREAM), 0);
     lv_obj_set_width(ttl, content_w);
@@ -405,9 +392,10 @@ static void why_overlay_show(void) {
 
     lv_obj_t *body = lv_label_create(g_why_overlay);
     lv_label_set_text(body, g_cfg.reason ? g_cfg.reason :
-        "Your device couldn't start the normal system, so it booted into the recovery "
-        "environment to keep your data safe. Nothing has been changed automatically. "
-        "Use the menu to repair, reinstall, or open a shell.");
+        "Your device couldn't start the normal system, so it booted into recovery "
+        "to keep your data safe. Nothing has been changed automatically. "
+        "Use the menu to install PeacockOS, connect to Wi-Fi, manage flavors, or "
+        "recover data with Terminal, Remote access, and Mount system.");
     lv_obj_set_width(body, content_w);
     lv_label_set_long_mode(body, LV_LABEL_LONG_WRAP);
     lv_obj_set_style_text_font(body, fh, 0);
@@ -429,12 +417,11 @@ static void why_overlay_show(void) {
         lv_obj_set_style_radius(qr, 12, 0);
 
         lv_obj_t *cap = lv_label_create(g_why_overlay);
-        lv_label_set_text(cap, "SCAN FOR THE RECOVERY GUIDE");
+        lv_label_set_text(cap, "Scan for the recovery guide");
         lv_obj_set_width(cap, content_w);
         lv_obj_set_style_text_align(cap, LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_set_style_text_font(cap, fh, 0);
-        lv_obj_set_style_text_color(cap, lv_color_hex(PK_TEAL), 0);
-        lv_obj_set_style_text_letter_space(cap, 2, 0);
+        lv_obj_set_style_text_color(cap, lv_color_hex(PK_DIM), 0);
 
         lv_obj_t *url = lv_label_create(g_why_overlay);
         lv_label_set_text(url, g_cfg.help_url);
@@ -467,85 +454,6 @@ static void network_btn_cb(lv_event_t *e) { (void)e; if(g_cfg.on_network) g_cfg.
 
 static void flavors_btn_cb(lv_event_t *e) { (void)e; if(g_cfg.on_flavors) g_cfg.on_flavors(); }
 
-static void splash_continue_cb(lv_event_t *e) {
-    (void)e;
-    if(!g_splash) return;
-    lv_obj_del(g_splash);
-    g_splash = NULL;
-}
-
-/* "Entered recovery environment" intro shown on top of the menu at startup. */
-static void splash_show(void) {
-    lv_obj_t *scr = lv_scr_act();
-    const int w = g_cfg.screen_w, h = g_cfg.screen_h;
-    const int scale = clampi(g_cfg.scale_pct, 50, 200);
-    const int margin = clampi((h / 24) * scale / 100, 16, 96);
-    const int gap = clampi((h / 40) * scale / 100, 12, 56);
-    const lv_font_t *ft = pick_font_title(scale, w, h);
-    const lv_font_t *fb = pick_font_body(scale, w, h);
-    const lv_font_t *fh = pick_font_hint(scale, w, h);
-
-    g_splash = lv_obj_create(scr);
-    lv_obj_set_size(g_splash, w, h);
-    lv_obj_center(g_splash);
-    lv_obj_set_style_bg_color(g_splash, lv_color_hex(PK_BG), 0);
-    lv_obj_set_style_bg_grad_color(g_splash, lv_color_hex(0x0A1018), 0);
-    lv_obj_set_style_bg_grad_dir(g_splash, LV_GRAD_DIR_VER, 0);
-    lv_obj_set_style_bg_opa(g_splash, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(g_splash, 0, 0);
-    lv_obj_set_style_radius(g_splash, 0, 0);
-    lv_obj_set_style_pad_all(g_splash, margin, 0);
-    lv_obj_set_flex_flow(g_splash, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(g_splash, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_row(g_splash, gap, 0);
-
-    if(g_logo_dsc) {
-        lv_obj_t *img = lv_img_create(g_splash);
-        lv_img_set_src(img, g_logo_dsc);
-        lv_img_set_antialias(img, true);
-        int target = clampi(h / 5, 80, 320);
-        /* v9: explicit widget size + CONTAIN replaces v8's REAL size mode. */
-        lv_obj_set_size(img, target, target);
-        lv_image_set_inner_align(img, LV_IMAGE_ALIGN_CONTAIN);
-    }
-
-    lv_obj_t *eb = lv_label_create(g_splash);
-    lv_label_set_text(eb, "RECOVERY ENVIRONMENT");
-    lv_obj_set_style_text_font(eb, fh, 0);
-    lv_obj_set_style_text_color(eb, lv_color_hex(PK_TEAL), 0);
-    lv_obj_set_style_text_letter_space(eb, 3, 0);
-
-    lv_obj_t *ttl = lv_label_create(g_splash);
-    lv_label_set_text(ttl, "You're in recovery");
-    lv_obj_set_style_text_font(ttl, ft, 0);
-    lv_obj_set_style_text_color(ttl, lv_color_hex(PK_CREAM), 0);
-
-    lv_obj_t *body = lv_label_create(g_splash);
-    lv_label_set_text(body,
-        "Your phone started the recovery environment instead of the usual system. "
-        "From here you can repair it, reinstall, or get help. Nothing has been changed yet.");
-    lv_obj_set_width(body, lv_pct(90));
-    lv_label_set_long_mode(body, LV_LABEL_LONG_WRAP);
-    lv_obj_set_style_text_align(body, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_text_font(body, fh, 0);
-    lv_obj_set_style_text_color(body, lv_color_hex(PK_DIM), 0);
-
-    lv_obj_t *btn = lv_btn_create(g_splash);
-    lv_obj_set_width(btn, lv_pct(70));
-    lv_obj_set_height(btn, clampi(h / 13, 64, 140));
-    lv_obj_set_style_bg_color(btn, lv_color_hex(PK_PANEL), 0);
-    lv_obj_set_style_border_color(btn, lv_color_hex(PK_TEAL), 0);
-    lv_obj_set_style_border_width(btn, 1, 0);
-    lv_obj_set_style_radius(btn, 14, 0);
-    lv_obj_set_style_bg_color(btn, lv_color_hex(PK_TEALDK), LV_STATE_PRESSED);
-    lv_obj_add_event_cb(btn, splash_continue_cb, LV_EVENT_CLICKED, NULL);
-    lv_obj_t *bl = lv_label_create(btn);
-    lv_label_set_text(bl, "Continue");
-    lv_obj_set_style_text_font(bl, fb, 0);
-    lv_obj_set_style_text_color(bl, lv_color_hex(PK_CREAM), 0);
-    lv_obj_center(bl);
-}
-
 void prp_ui_build(const prp_ui_cfg_t *cfg) {
     g_cfg = *cfg;
 
@@ -562,8 +470,6 @@ void prp_ui_build(const prp_ui_cfg_t *cfg) {
 
     lv_obj_t *scr = lv_scr_act();
     lv_obj_set_style_bg_color(scr, lv_color_hex(PK_BG), 0);
-    lv_obj_set_style_bg_grad_color(scr, lv_color_hex(0x0A1018), 0);   // subtle ambient depth
-    lv_obj_set_style_bg_grad_dir(scr, LV_GRAD_DIR_VER, 0);
     /* On real fbdev, leaving bg_opa at default can show whatever the kernel/boot stage
        left in the framebuffer (often red); force opaque. */
     lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
@@ -588,14 +494,12 @@ void prp_ui_build(const prp_ui_cfg_t *cfg) {
     lv_obj_set_scrollbar_mode(appbar, LV_SCROLLBAR_MODE_OFF);
     lv_obj_add_event_cb(appbar, appbar_long_press_cb, LV_EVENT_LONG_PRESSED, NULL);
 
-    /* Iridescent accent line under the header. */
+    /* Flat divider under the header. */
     const int sep_h = (scale >= 140) ? 3 : 2;
     lv_obj_t *sep = lv_obj_create(scr);
     lv_obj_set_size(sep, w, sep_h);
     lv_obj_align(sep, LV_ALIGN_TOP_MID, 0, appbar_h);
-    lv_obj_set_style_bg_color(sep, lv_color_hex(PK_TEAL), 0);
-    lv_obj_set_style_bg_grad_color(sep, lv_color_hex(PK_VIOLET), 0);
-    lv_obj_set_style_bg_grad_dir(sep, LV_GRAD_DIR_HOR, 0);
+    lv_obj_set_style_bg_color(sep, lv_color_hex(PK_LINE), 0);
     lv_obj_set_style_bg_opa(sep, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(sep, 0, 0);
     lv_obj_set_style_radius(sep, 0, 0);
@@ -638,7 +542,7 @@ void prp_ui_build(const prp_ui_cfg_t *cfg) {
 
     const int body_y = appbar_h + sep_h;
     const int body_h = h - body_y;
-    const int kicker_h = (int)font_hint->line_height + clampi(margin / 2, 6, 24);
+    const int log_label_h = (int)font_hint->line_height + clampi(margin / 2, 6, 24);
     const int dots_h = clampi(margin, 18, 40);
 
     /* Swipeable body: page 0 = actions, page 1 = output log. The status bar stays fixed. */
@@ -659,37 +563,12 @@ void prp_ui_build(const prp_ui_cfg_t *cfg) {
     lv_obj_set_scrollbar_mode(g_tile_log, LV_SCROLLBAR_MODE_OFF);
 
     /* ---------- page 0: actions ---------- */
-    lv_obj_t *eb = lv_obj_create(tile_main);
-    lv_obj_set_size(eb, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-    lv_obj_align(eb, LV_ALIGN_TOP_LEFT, 0, 0);
-    lv_obj_set_style_bg_opa(eb, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_width(eb, 0, 0);
-    lv_obj_set_style_pad_all(eb, 0, 0);
-    lv_obj_set_style_pad_column(eb, 8, 0);
-    lv_obj_set_flex_flow(eb, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(eb, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_clear_flag(eb, LV_OBJ_FLAG_SCROLLABLE);
-
-    lv_obj_t *pip = lv_obj_create(eb);
-    lv_obj_set_size(pip, 8, 8);
-    lv_obj_set_style_radius(pip, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_bg_color(pip, lv_color_hex(PK_TEAL), 0);
-    lv_obj_set_style_border_width(pip, 0, 0);
-    lv_obj_clear_flag(pip, LV_OBJ_FLAG_SCROLLABLE);
-
-    lv_obj_t *eyebrow = lv_label_create(eb);
-    lv_label_set_text(eyebrow, "CHOOSE AN ACTION");
-    lv_obj_set_style_text_font(eyebrow, font_hint, 0);
-    lv_obj_set_style_text_color(eyebrow, lv_color_hex(PK_TEAL), 0);
-    lv_obj_set_style_text_letter_space(eyebrow, 3, 0);
-
     const int btn_count = g_cfg.n_buttons;
-    const int chip = clampi((int)font_body->line_height + 20, 44, 76);
 
-    /* Vertical list of action rows (icon chip + title/desc + chevron). Hugs content. */
+    /* Vertical list of action rows (icon + title/desc) on flat bottom-ruled rows. */
     lv_obj_t *list = lv_obj_create(tile_main);
-    lv_obj_set_size(list, inner_w, body_h - 2 * margin - kicker_h - dots_h);
-    lv_obj_align(list, LV_ALIGN_TOP_MID, 0, kicker_h);
+    lv_obj_set_size(list, inner_w, body_h - 2 * margin - dots_h);
+    lv_obj_align(list, LV_ALIGN_TOP_MID, 0, 0);
     lv_obj_set_style_bg_opa(list, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(list, 0, 0);
     lv_obj_set_style_pad_all(list, 0, 0);
@@ -700,34 +579,34 @@ void prp_ui_build(const prp_ui_cfg_t *cfg) {
 
     /* Primary action: install a fresh system on-device. */
     if(g_cfg.on_install) {
-        make_action_row(list, gap, chip, LV_SYMBOL_DOWNLOAD, "Install PeacockOS",
-                        "Set up a fresh system on this device", &pk_serif_30, font_hint, font_body,
+        make_action_row(list, gap, LV_SYMBOL_DOWNLOAD, "Install PeacockOS",
+                        "Set up a fresh system on this device", &pk_serif_30, font_hint,
                         install_btn_cb, NULL);
     }
 
     /* Networking: connect to Wi-Fi (for installs, SSH, remote recovery). */
     if(g_cfg.on_network) {
-        make_action_row(list, gap, chip, LV_SYMBOL_WIFI, "Connect to Wi-Fi",
-                        "Join a network for install or remote access", &pk_serif_30, font_hint, font_body,
+        make_action_row(list, gap, LV_SYMBOL_WIFI, "Connect to Wi-Fi",
+                        "Join a network for install or remote access", &pk_serif_30, font_hint,
                         network_btn_cb, NULL);
     }
 
     /* Flavor management: choose the boot default, add, or remove a distro. */
     if(g_cfg.on_flavors) {
-        make_action_row(list, gap, chip, LV_SYMBOL_LIST, "Manage flavors",
-                        "Choose the default system, add or remove one", &pk_serif_30, font_hint, font_body,
+        make_action_row(list, gap, LV_SYMBOL_LIST, "Manage flavors",
+                        "Choose the default, add or remove flavors", &pk_serif_30, font_hint,
                         flavors_btn_cb, NULL);
     }
 
     /* Then: explain the situation + link to the recovery guide. */
-    make_action_row(list, gap, chip, LV_SYMBOL_WARNING, "Why am I in recovery?",
-                    "What happened, and how to get help", &pk_serif_30, font_hint, font_body,
+    make_action_row(list, gap, LV_SYMBOL_WARNING, "Why am I in recovery?",
+                    "What happened, and how to get help", &pk_serif_30, font_hint,
                     why_btn_cb, NULL);
 
     for(int i = 0; i < btn_count; i++) {
         const prp_ui_item_t *it = &g_cfg.buttons[i];
-        make_action_row(list, gap, chip, it->icon, it->label, it->desc,
-                        &pk_serif_30, font_hint, font_body, ui_btn_cb, (void *)it->cmd);
+        make_action_row(list, gap, it->icon, it->label, it->desc,
+                        &pk_serif_30, font_hint, ui_btn_cb, (void *)it->cmd);
     }
 
     /* page indicator dots (swipe affordance), persistent over both pages */
@@ -741,16 +620,15 @@ void prp_ui_build(const prp_ui_cfg_t *cfg) {
     }
 
     /* ---------- page 1: output ---------- */
-    lv_obj_t *log_kicker = lv_label_create(g_tile_log);
-    lv_label_set_text(log_kicker, "OUTPUT");
-    lv_obj_set_style_text_font(log_kicker, font_hint, 0);
-    lv_obj_set_style_text_color(log_kicker, lv_color_hex(PK_DIM), 0);
-    lv_obj_set_style_text_letter_space(log_kicker, 3, 0);
-    lv_obj_align(log_kicker, LV_ALIGN_TOP_LEFT, 0, 0);
+    lv_obj_t *log_label = lv_label_create(g_tile_log);
+    lv_label_set_text(log_label, "Output");
+    lv_obj_set_style_text_font(log_label, font_hint, 0);
+    lv_obj_set_style_text_color(log_label, lv_color_hex(PK_DIM), 0);
+    lv_obj_align(log_label, LV_ALIGN_TOP_LEFT, 0, 0);
 
     g_log_cont = lv_obj_create(g_tile_log);
-    lv_obj_set_size(g_log_cont, inner_w, body_h - 2 * margin - kicker_h - dots_h);
-    lv_obj_align(g_log_cont, LV_ALIGN_TOP_MID, 0, kicker_h);
+    lv_obj_set_size(g_log_cont, inner_w, body_h - 2 * margin - log_label_h - dots_h);
+    lv_obj_align(g_log_cont, LV_ALIGN_TOP_MID, 0, log_label_h);
     lv_obj_set_style_bg_color(g_log_cont, lv_color_hex(PK_PANEL2), 0);
     lv_obj_set_style_bg_opa(g_log_cont, LV_OPA_COVER, 0);
     lv_obj_set_style_border_color(g_log_cont, lv_color_hex(PK_LINE), 0);
@@ -766,7 +644,4 @@ void prp_ui_build(const prp_ui_cfg_t *cfg) {
     lv_obj_set_style_text_font(g_log_label, font_hint, 0);
     lv_obj_set_style_text_color(g_log_label, lv_color_hex(PK_CREAM), 0);
     lv_label_set_text(g_log_label, "");
-
-    /* Greet the user on entry (they may have landed here from a failed boot). */
-    if(!getenv("PRP_NO_SPLASH")) splash_show();
 }
