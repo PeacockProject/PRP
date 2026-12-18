@@ -20,7 +20,7 @@
 # with PRP_INSTALL_LOCK) so direct wizard runs and prpd-driven installs can
 # never overlap.
 #
-# Choices come from flags (mirroring the desktop builder):
+# Choices come from flags (mirroring the desktop app):
 #   --flavor --desktop --dm --user --pass --host --disk
 #   --ntp / --no-ntp  override the clock-sync feature flag for this run
 #   --dry-run   simulate every step (no formatting/installing) - used by the sim
@@ -207,8 +207,8 @@ else
 	progress 18
 fi
 
-# --- container partitioning (mirrors the builder's flashable disk image) -------
-# PRP installs the SAME layout the desktop builder's image has, but INSIDE the
+# --- container partitioning (mirrors the flashable disk image) -------
+# PRP installs the SAME layout the desktop image has, but INSIDE the
 # chosen partition (a "container"): a nested GPT with peacock_boot (ext2 BOOT) +
 # peacock_root (ext4 ROOT). lk2nd boots peacock_boot's extlinux straight from the
 # container, so NOTHING outside it (boot_a / lk2nd) is touched. Offsets + labels

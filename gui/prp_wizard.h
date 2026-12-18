@@ -2,7 +2,7 @@
 #define PRP_WIZARD_H
 
 // PRP install wizard: a full-screen, multi-step flow that asks the same things the
-// desktop Peacock builder asks, then (Phase 5) drives the on-device install. In Phase 1
+// desktop Peacock GUI asks, then (Phase 5) drives the on-device install. In Phase 1
 // the install step is MOCKED (a timer-driven fake progress) so the whole flow is
 // exercisable in the SDL sim and on-device before the real backend exists.
 //

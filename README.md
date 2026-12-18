@@ -3,7 +3,7 @@
 PRP is the recovery environment **and** the on-device installer for PeacockOS.
 It boots from a recovery partition (or a container / GRUB setup), brings up a
 framebuffer GUI, USB networking, adb/SSH, and partition tools, and installs the
-same base/flavor layout that the desktop builder writes.
+same base/flavor layout that the desktop build path writes.
 
 The build system is intentionally standalone: `make` + shell scripts, no
 Soong/manifests or Android build graph, and no runtime dependency on the
@@ -244,7 +244,7 @@ MSM-specific helpers from the profile.
 
 ## peacock-ports integration
 
-The flash-set path (used by the builder GUI) builds the bootloader and PRP
+The flash-set path (used by Peacock GUI) builds the bootloader and PRP
 recovery through `prp-<device>` ports. A recovery port runs the same Makefile
 targets and installs the result at
 `/usr/share/peacock/recovery/prp-<device>-recovery.img` (plus
@@ -252,7 +252,7 @@ targets and installs the result at
 by `peacock build` alone; that command produces the system disk image and
 `boot.img`.
 
-The on-device installer and the desktop builder share the base/flavor model:
+The on-device installer and Peacock GUI share the base/flavor model:
 `peacock-base` + `device-<codename>` at `/`, and the selected flavor under
 `/flavors/<flavor>`. The flavor's `install.toml` is the single source of truth
 for how its rootfs is fetched, verified, and extracted.
