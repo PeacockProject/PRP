@@ -123,7 +123,7 @@ static void fail_proxied_install_on_disconnect(daemon_t *d) {
     if (strcmp(t->kind, "install") != 0) return;
     if (!t->pre.proxy[0]) return;
     task_fail(d, t, "desktop_disconnected",
-              "Desktop connection lost, so internet forwarding stopped. The install was stopped. Reconnect and try again.");
+              "Desktop connection lost, so internet forwarding stopped. The install was stopped. Reconnect the desktop session and try again.");
 }
 
 void session_disconnect(daemon_t *d, session_t *s, const char *reason) {

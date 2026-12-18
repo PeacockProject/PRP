@@ -4,6 +4,11 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PRP_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
+# Shared PRP runtime version. One value for every device: it is written to
+# /etc/prp/version in the recovery rootfs and appended to the recovery image
+# as a footer so MinKernel can report it without unpacking the ramdisk.
+PRP_VERSION_FILE="${PRP_VERSION_FILE:-$PRP_ROOT/VERSION}"
+
 die() {
   echo "error: $*" >&2
   exit 1
@@ -18,6 +23,18 @@ load_config() {
   [[ -f "$cfg" ]] || die "config not found: $cfg"
   # shellcheck disable=SC1090
   source "$cfg"
+
+  # Resolve the shared version after sourcing the profile so a profile or the
+  # environment can override it for a one-off build. The file is whitespace-
+  # stripped; an explicit override is validated as given.
+  if [[ -z "${PRP_VERSION:-}" ]]; then
+    [[ -f "$PRP_VERSION_FILE" ]] || die "PRP version file not found: $PRP_VERSION_FILE"
+    PRP_VERSION="$(tr -d '[:space:]' <"$PRP_VERSION_FILE")"
+  fi
+  [[ -n "$PRP_VERSION" ]] || die "PRP_VERSION is empty"
+  if [[ ! "$PRP_VERSION" =~ ^[0-9A-Za-z][0-9A-Za-z._+-]*$ ]]; then
+    die "invalid PRP_VERSION: $PRP_VERSION"
+  fi
 
   TARGET_NAME="${TARGET_NAME:-unknown}"
   KERNEL_PACKAGE="${KERNEL_PACKAGE:-linux-${TARGET_NAME}}"
@@ -186,6 +203,26 @@ load_config() {
   PRP_NTP_FALLBACK_TIMEOUT="${PRP_NTP_FALLBACK_TIMEOUT:-10}"
 }
 
+# Write the on-device version file. /etc/prp/version is read by prpd for its
+# hello reply and by the installer diagnostics. Keep it a single line.
+write_prp_version() {
+  local root="$1"
+  [[ -n "${PRP_VERSION:-}" ]] || die "write_prp_version: PRP_VERSION not set (run load_config)"
+  mkdir -p "$root/etc/prp"
+  printf '%s\n' "$PRP_VERSION" >"$root/etc/prp/version"
+}
+
+# Append the MinKernel-readable marker footer to a finished recovery image.
+# MinKernel computes the end of the Android boot image from its header and
+# reads the marker there, so the footer must start exactly at that offset.
+# Keep it before any SEANDROIDENFORCE footer: Samsung aboot expects that one
+# last, and the marker is still the first thing at the computed image end.
+append_prp_marker() {
+  local img="$1"
+  [[ -n "${PRP_VERSION:-}" ]] || die "append_prp_marker: PRP_VERSION not set (run load_config)"
+  printf 'PRP-MARKER-1\n%s\n' "$PRP_VERSION" >>"$img"
+}
+
 # Substitute the @PRP_*@ template tokens in a copy of /init. Single-sourced so
 # the initramfs build (native /init) and the overlay build (the recovery
 # re-entry copy installed as /usr/lib/prp/prp-init) can never drift apart.
@@ -196,7 +233,7 @@ substitute_prp_init() {
   local build_tag="${2:-}"
   if [[ -z "$build_tag" ]]; then
     local src="$PRP_ROOT/${INITRAMFS_ROOTFS:-initramfs/rootfs}/init"
-    build_tag="prp-$(date -u +%Y%m%d)-$(sha256sum "$src" | awk '{print substr($1,1,8)}')"
+    build_tag="prp-${PRP_VERSION:-dev}-$(date -u +%Y%m%d)-$(sha256sum "$src" | awk '{print substr($1,1,8)}')"
   fi
   sed -i \
     -e "s/@PRP_BUILD_TAG@/${build_tag}/g" \
@@ -338,7 +375,7 @@ resolve_kernel_image() {
     rm -rf "$exdir"; mkdir -p "$exdir"
     if tar -xzf "$feather_best" -C "$exdir" 2>/dev/null; then
       for k in "$exdir/files/boot/zImage" "$exdir/files/boot/Image.gz" \
-               "$exdir/files/boot/zImage-prp"; do
+               "$exdir/files/boot/zImage-prp" "$exdir/files/zImage"; do
         if [[ -f "$k" ]]; then
           echo "$k"
           return 0

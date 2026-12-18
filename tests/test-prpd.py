@@ -64,12 +64,15 @@ def write_script(path, body):
 class Fixture:
     """A temporary state dir, fake PRP tools, and a running prpd daemon."""
 
-    def __init__(self, lease_ms=10000, network_connected=False, ntp_mode=None):
+    def __init__(self, lease_ms=10000, network_connected=False, ntp_mode=None,
+                 clock_floor=None, default_power_tools=False):
         self.base = Path(tempfile.mkdtemp(prefix="prpd-test-", dir=os.environ.get("TMPDIR", "/tmp")))
+        self.default_power_tools = default_power_tools
         self.bin = self.base / "bin"
         self.state = self.base / "state"
         self.pkgs = self.base / "pkgs"
         self.logs = self.base / "logs"
+        self.clock_floor = clock_floor
         for d in (self.bin, self.state, self.pkgs, self.logs):
             d.mkdir(parents=True, exist_ok=True)
         self.install_lock = self.base / "prp-install.lock"
@@ -180,11 +183,13 @@ case "$1" in
     fi
     ;;
   sync)
+    printf '%s\\n' "$*" >> "$B/ntp-sync.log"
     mode="$(cat "$B/ntp-mode" 2>/dev/null || echo valid)"
     case "$mode" in
       failed) echo failed; exit 1 ;;
       disabled) echo disabled ;;
       synced) echo "synced 1800000000" ;;
+      slow) sleep 1.5; echo "valid 1800000000" ;;
       *) echo "valid 1800000000" ;;
     esac
     ;;
@@ -294,6 +299,12 @@ echo "reboot $*" >> @B@/power.log
         w("fake-poweroff", """#!/bin/sh
 echo "poweroff $*" >> @B@/power.log
 """)
+        w("reboot", """#!/bin/sh
+echo "reboot $*" >> @B@/power.log
+""")
+        w("poweroff", """#!/bin/sh
+echo "poweroff $*" >> @B@/power.log
+""")
 
     def env(self):
         e = os.environ.copy()
@@ -313,11 +324,18 @@ echo "poweroff $*" >> @B@/power.log
             "PRPD_PRP_INSTALL": str(self.bin / "prp-install"),
             "PRPD_PRP_LOGIN_SH": str(self.bin / "prp-login-sh"),
             "PRPD_DATE_BIN": str(self.bin / "fake-date"),
-            "PRPD_REBOOT_BIN": str(self.bin / "fake-reboot"),
-            "PRPD_POWEROFF_BIN": str(self.bin / "fake-poweroff"),
             "PRPD_LEASE_TIMEOUT_MS": str(self.lease_ms),
             "PRP_NET_STATUS_OUT": str(self.base / "net-status-out"),
         })
+        if self.default_power_tools:
+            e["PATH"] = str(self.bin) + ":" + e.get("PATH", "")
+        else:
+            e.update({
+                "PRPD_REBOOT_BIN": str(self.bin / "fake-reboot"),
+                "PRPD_POWEROFF_BIN": str(self.bin / "fake-poweroff"),
+            })
+        if self.clock_floor is not None:
+            e["PRPD_CLOCK_FLOOR"] = str(self.clock_floor)
         return e
 
     def start(self, lease_ms=None):
@@ -777,11 +795,11 @@ def test_busy_install_lock_and_power():
         log = ""
         while time.time() < deadline:
             log = fx.read("power.log") or ""
-            if "reboot recovery" in log and "poweroff" in log:
+            if "reboot -f recovery" in log and "poweroff -f" in log:
                 break
             time.sleep(0.1)
-        expect_true("reboot executed", "reboot recovery" in log)
-        expect_true("poweroff executed", "poweroff" in log)
+        expect_true("reboot executed", "reboot -f recovery" in log)
+        expect_true("poweroff executed", "poweroff -f" in log)
 
         # Active task refuses concurrent mutations and power.
         fx.write("install-mode", "slow\n")
@@ -809,6 +827,30 @@ def test_busy_install_lock_and_power():
         release_slow_install(fx)
         ev = wait_install_done(s)
         expect_eq("slow install done", "task.done", ev["event"])
+    finally:
+        fx.close()
+
+
+def test_power_default_tool_resolution():
+    fx = Fixture(network_connected=True, default_power_tools=True)
+    try:
+        s = fx.session()
+        expect_eq("default-power hello", True, s.hello("h")["ok"])
+        r = s.call("rb", "system.reboot", {"target": "recovery"})
+        expect_eq("default reboot ok", True, r["ok"])
+        expect_eq("default reboot target echo", "recovery", r["result"]["target"])
+        r = s.call("po", "system.poweroff", {})
+        expect_eq("default poweroff ok", True, r["ok"])
+        deadline = time.time() + 4
+        log = ""
+        while time.time() < deadline:
+            log = fx.read("power.log") or ""
+            if "reboot -f recovery" in log and "poweroff -f" in log:
+                break
+            time.sleep(0.1)
+        expect_true("default reboot resolved and forced", "reboot -f recovery" in log)
+        expect_true("default poweroff resolved and forced", "poweroff -f" in log)
+        s.close_graceful()
     finally:
         fx.close()
 
@@ -1250,6 +1292,35 @@ def test_install_forwarded_preflight_disconnect():
         fx.close()
 
 
+def test_install_preflight_clock_asks_desktop_first():
+    # An invalid device clock with a connected desktop must request the time
+    # from the desktop immediately instead of blocking the daemon inside
+    # prp-ntp sync (which can stall heartbeats).
+    fx = Fixture(network_connected=False, ntp_mode="slow", clock_floor="9999999999")
+    try:
+        s = fx.session()
+        expect_eq("desktop clock hello", True, s.hello("h")["ok"])
+        tid = start_install(s, "p1", {
+            "flavor": "arch",
+            "disk": "/dev/mmcblk0p60",
+            "proxy": "http://127.0.0.1:18080",
+        })
+        req = s.wait_req("clock.request", 0.75)
+        expect_eq("desktop clock request task id", tid, req["params"]["taskId"])
+        expect_eq("desktop clock request skips ntp sync", None,
+                  fx.read("ntp-sync.log"))
+        hb = s.heartbeat(1)
+        expect_eq("heartbeat during clock request", True, hb["ok"])
+        s.respond(req["id"], True, {"epoch": 1800002222})
+        ev = wait_install_done(s, 8)
+        expect_eq("desktop clock install done", "task.done", ev["event"])
+        expect_true("desktop clock applied",
+                    "@1800002222" in (fx.read("date.log") or ""))
+        expect_eq("ntp sync never invoked", None, fx.read("ntp-sync.log"))
+    finally:
+        fx.close()
+
+
 def test_install_clock_and_errors():
     fx = Fixture(network_connected=True, ntp_mode="failed")
     try:
@@ -1501,12 +1572,14 @@ TESTS = [
     test_handshake_and_queries,
     test_lease_heartbeat,
     test_busy_install_lock_and_power,
+    test_power_default_tool_resolution,
     test_terminal,
     test_flavor_tasks_and_logs,
     test_install_prompts_and_preflight,
     test_install_proxy_and_flavor_allowlist,
     test_install_forwarded_disconnect,
     test_install_forwarded_preflight_disconnect,
+    test_install_preflight_clock_asks_desktop_first,
     test_install_clock_and_errors,
     test_install_ask_resources_and_packages,
     test_install_cancel_and_reconnect,

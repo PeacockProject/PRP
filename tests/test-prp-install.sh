@@ -100,6 +100,17 @@ expect_eq "local_packages_valid true" "VALID" "$out"
 out=$(run_lib /dev/null "$TMP/ask0" 'local_packages_valid "$TMPD/empty-dir" || echo INVALID')
 expect_eq "local_packages_valid false" "INVALID" "$out"
 
+# Forwarded local archives verify against the genmirror trust anchor (or an
+# explicit FTR_PUBKEY override), never ftr's built-in placeholder key.
+ANCHOR="$TMP/genmirror.pub"; : > "$ANCHOR"
+ANCHOR2="$TMP/override.pub"; : > "$ANCHOR2"
+out=$(PRP_GENMIRROR_PUBKEY="$ANCHOR" FTR_PUBKEY='' sh -c '. "$1"; prp_local_pkg_pubkey' sh "$LIB")
+expect_eq "local pkg pubkey defaults to trust anchor" "$ANCHOR" "$out"
+out=$(PRP_GENMIRROR_PUBKEY="$ANCHOR" FTR_PUBKEY="$ANCHOR2" sh -c '. "$1"; prp_local_pkg_pubkey' sh "$LIB")
+expect_eq "local pkg pubkey honors FTR_PUBKEY override" "$ANCHOR2" "$out"
+out=$(PRP_GENMIRROR_PUBKEY="$TMP/missing.pub" FTR_PUBKEY='' sh -c '. "$1"; prp_local_pkg_pubkey || echo NONE' sh "$LIB")
+expect_eq "local pkg pubkey missing anchor reports failure" "NONE" "$out"
+
 # ask_request writes ASK to real stdout (fd4) and returns OK value.
 printf 'OK %s\n' "$PDIR" > "$TMP/replies"
 out=$(run_lib "$TMP/replies" "$TMP/ask1" \
@@ -167,6 +178,72 @@ expect_eq "download fail with proxy exits 1" "1" "$rc"
 expect_contains "download fail with proxy keeps base message" "ERROR download broke" "$out"
 expect_contains "download fail with proxy adds forwarding hint" \
 	"desktop internet forwarding was active; if the USB cable disconnected, reconnect and retry" "$out"
+
+# --- target container cleanup before rewriting GPT ---------------------------
+CLEANUP="$LIBDIR/target-cleanup.sh"
+SYS="$TMP/sysblock"; mkdir -p "$SYS/loop0/loop" "$SYS/loop1/loop"
+printf '/dev/mmcblk1p60\n' > "$SYS/loop0/loop/backing_file"
+printf '/dev/mmcblk1p61\n' > "$SYS/loop1/loop/backing_file"
+MOUNTS="$TMP/proc-mounts"
+cat > "$MOUNTS" <<'EOF'
+rootfs / rootfs rw 0 0
+/dev/loop0p2 /mnt/peacock_root ext4 rw 0 0
+/dev/loop0p1 /mnt/peacock_boot ext2 ro 0 0
+/dev/loop1p2 /mnt/other ext4 rw 0 0
+EOF
+CSTUB="$TMP/cleanup-bin"; mkdir -p "$CSTUB"
+CLOG="$TMP/cleanup.log"
+cat > "$CSTUB/umount" <<'EOF'
+#!/bin/sh
+printf 'umount %s\n' "$1" >> "$CLEANUP_LOG"
+if [ -n "${PRP_PROC_MOUNTS:-}" ] && [ -f "$PRP_PROC_MOUNTS" ]; then
+	awk -v m="$1" '$2 != m' "$PRP_PROC_MOUNTS" > "$PRP_PROC_MOUNTS.tmp" && mv "$PRP_PROC_MOUNTS.tmp" "$PRP_PROC_MOUNTS"
+fi
+EOF
+cat > "$CSTUB/busybox" <<'EOF'
+#!/bin/sh
+printf 'busybox %s\n' "$*" >> "$CLEANUP_LOG"
+if [ "$1" = losetup ] && [ "$2" = -d ]; then
+	rm -f "$PRP_SYS_BLOCK_DIR/${3##*/}/loop/backing_file"
+fi
+EOF
+chmod 755 "$CSTUB/umount" "$CSTUB/busybox"
+out=$(PATH="$CSTUB:$PATH" PRP_SYS_BLOCK_DIR="$SYS" PRP_PROC_MOUNTS="$MOUNTS" \
+	CLEANUP_LOG="$CLOG" TARGET_MNT="$TMP/target" sh -c '
+		fail() { printf "ERROR %s\n" "$*"; exit 1; }
+		. "$1"
+		release_target_loops /dev/mmcblk1p60
+	' sh "$CLEANUP") && rc=0 || rc=$?
+expect_eq "target cleanup exits 0" "0" "$rc"
+expect_contains "target cleanup unmounts container root" "umount /mnt/peacock_root" "$(cat "$CLOG")"
+expect_contains "target cleanup unmounts container boot" "umount /mnt/peacock_boot" "$(cat "$CLOG")"
+expect_eq "target cleanup detaches backed loop only" "busybox losetup -d /dev/loop0" "$(grep '^busybox ' "$CLOG")"
+[ ! -e "$SYS/loop0/loop/backing_file" ] && ok || bad "target cleanup did not detach loop0"
+[ -e "$SYS/loop1/loop/backing_file" ] && ok || bad "target cleanup detached unrelated loop1"
+grep -q '^/dev/loop1p2 /mnt/other ' "$MOUNTS" && ok || bad "target cleanup unmounted unrelated loop1 mount"
+
+# A still-busy container mount must fail before any GPT write/loop detach.
+SYS2="$TMP/sysblock-busy"; mkdir -p "$SYS2/loop0/loop"
+printf '/dev/mmcblk1p60\n' > "$SYS2/loop0/loop/backing_file"
+MOUNTS2="$TMP/proc-mounts-busy"
+printf '/dev/loop0p2 /mnt/peacock_root ext4 rw 0 0\n' > "$MOUNTS2"
+CSTUB2="$TMP/cleanup-bin-busy"; mkdir -p "$CSTUB2"
+CLOG2="$TMP/cleanup-busy.log"
+printf '#!/bin/sh\nprintf %%s\\\\n "umount $1" >> "$CLEANUP_LOG"\nexit 0\n' > "$CSTUB2/umount"
+printf '#!/bin/sh\nprintf %%s\\\\n "busybox $*" >> "$CLEANUP_LOG"\nexit 0\n' > "$CSTUB2/busybox"
+chmod 755 "$CSTUB2/umount" "$CSTUB2/busybox"
+out=$(PATH="$CSTUB2:$PATH" PRP_SYS_BLOCK_DIR="$SYS2" PRP_PROC_MOUNTS="$MOUNTS2" \
+	CLEANUP_LOG="$CLOG2" TARGET_MNT="$TMP/target" sh -c '
+		fail() { printf "ERROR %s\n" "$*"; exit 1; }
+		. "$1"
+		release_target_loops /dev/mmcblk1p60
+	' sh "$CLEANUP") && rc=0 || rc=$?
+expect_eq "busy target cleanup fails" "1" "$rc"
+expect_contains "busy target cleanup reports mount" "ERROR Could not unmount container filesystem on /dev/loop0." "$out"
+case "$(cat "$CLOG2")" in
+	*"busybox losetup"*) bad "busy target loop was detached despite mounted filesystem" ;;
+	*) ok ;;
+esac
 
 printf '\nprp-install tests: %d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

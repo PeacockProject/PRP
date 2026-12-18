@@ -417,6 +417,20 @@ void preflight_run(daemon_t *d, task_t *t) {
             break;
         case PRE_CLOCK: {
             int need_clock = 1;
+            /* prp-ntp sync can block the daemon for a long time on an
+             * unreachable time server. Ask the connected desktop first while
+             * the device clock is invalid so heartbeats keep being serviced. */
+            if (t->pre.ntp != 0 &&
+                (long long)time(NULL) < clock_floor_epoch() &&
+                daemon_active_session(d) != NULL) {
+                if (!t->pre.pre_clock_asked) {
+                    request_clock_from_desktop(d, t);
+                } else {
+                    t->pre.pre_stage = PRE_CLOCK_WARN;
+                    preflight_run(d, t);
+                }
+                return;
+            }
             if (t->pre.ntp != 0) {
                 char out[128] = {0};
                 query_ntp_sync(d, t->pre.ntp, out, sizeof out);

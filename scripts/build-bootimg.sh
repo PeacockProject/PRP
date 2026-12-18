@@ -126,6 +126,13 @@ with open(path, "r+b") as f:
 PY
 fi
 
+# MinKernel computes the end of the Android boot image from the header and
+# reads the PRP version marker at that offset (`fastboot oem installedprp`).
+# Append it before SEANDROIDENFORCE so Samsung's required trailing footer stays
+# last; the marker is still the first data at the computed image end.
+append_prp_marker "$OUT_IMG"
+echo "bootimg: PRP marker version $PRP_VERSION"
+
 # Samsung aboot expects this footer on many legacy boot/recovery images.
 if [[ "${APPEND_SEANDROIDENFORCE:-1}" == "1" ]]; then
   printf '%s' 'SEANDROIDENFORCE' >> "$OUT_IMG"

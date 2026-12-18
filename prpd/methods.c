@@ -459,6 +459,7 @@ static void spawn_delayed_exec(char *const argv[]) {
     if (g != 0) _exit(0);
     sleep(1);
     execvp(argv[0], argv);
+    fprintf(stderr, "prpd: exec %s: %s\n", argv[0], strerror(errno));
     _exit(127);
 }
 
@@ -912,6 +913,7 @@ void methods_handle(daemon_t *d, session_t *s, const char *id, const char *metho
             const char *target = json_obj_str(params, "target", "system");
             const char *bin = prpd_tool("PRPD_REBOOT_BIN", "REBOOT_BIN", "reboot");
             argv[argc++] = (char *)bin;
+            argv[argc++] = (char *)"-f";
             if (target && *target && strcmp(target, "system") != 0) {
                 if (strcmp(target, "recovery") != 0 && strcmp(target, "bootloader") != 0) {
                     session_respond_error(s, id, "bad_params",
@@ -923,6 +925,7 @@ void methods_handle(daemon_t *d, session_t *s, const char *id, const char *metho
         } else {
             const char *bin = prpd_tool("PRPD_POWEROFF_BIN", "POWEROFF_BIN", "poweroff");
             argv[argc++] = (char *)bin;
+            argv[argc++] = (char *)"-f";
         }
         argv[argc] = NULL;
         spawn_delayed_exec(argv);

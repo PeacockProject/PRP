@@ -7,6 +7,7 @@ PRP_INSTALL_LOCK_FILE="${PRP_INSTALL_LOCK:-/run/prp-install.lock}"
 PRP_ASK_ENABLED="${PRP_INSTALL_ASK:-0}"
 PRP_CLOCK_ASKED=0
 PRP_LOCAL_PKG_DIR=""
+PRP_GENMIRROR_PUBKEY="${PRP_GENMIRROR_PUBKEY:-/etc/feather/genmirror.pub}"
 
 # prp_download_fail <message>: fail a download/install step, adding context
 # when desktop internet forwarding was carrying the network traffic.
@@ -130,6 +131,20 @@ local_pkg_archives() {
 	fi
 	[ $# -gt 0 ] || return 1
 	printf '%s\n' "$@"
+}
+
+# prp_local_pkg_pubkey: print the public key for verifying desktop-forwarded
+# local archives. ftr has no repo pin for local files and falls back to its
+# built-in placeholder key unless $FTR_PUBKEY or its keyring supplies one, so
+# prp-install passes the same genmirror trust anchor that feather.conf pins.
+prp_local_pkg_pubkey() {
+	if [ -n "${FTR_PUBKEY:-}" ]; then
+		[ -r "$FTR_PUBKEY" ] || return 1
+		printf '%s\n' "$FTR_PUBKEY"
+		return 0
+	fi
+	[ -r "$PRP_GENMIRROR_PUBKEY" ] || return 1
+	printf '%s\n' "$PRP_GENMIRROR_PUBKEY"
 }
 
 local_packages_valid() {

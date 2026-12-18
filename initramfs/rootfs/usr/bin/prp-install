@@ -132,6 +132,11 @@ if [ ! -r "$PRP_LIB_DIR/flavor-glue.sh" ]; then
 fi
 # shellcheck source=/usr/lib/prp/flavor-glue.sh
 . "$PRP_LIB_DIR/flavor-glue.sh"
+if [ ! -r "$PRP_LIB_DIR/target-cleanup.sh" ]; then
+	fail "missing shared target cleanup helper: $PRP_LIB_DIR/target-cleanup.sh"
+fi
+# shellcheck source=/usr/lib/prp/target-cleanup.sh
+. "$PRP_LIB_DIR/target-cleanup.sh"
 
 # ---- 1. network ---------------------------------------------------------------
 step 1 "Checking network"
@@ -176,6 +181,12 @@ else
 		mkdir -p /etc/feather
 		cp /mnt/prp_rootfs/etc/feather/feather.conf /etc/feather/feather.conf
 		[ -f /etc/feather/genmirror.pub ] || cp /mnt/prp_rootfs/etc/feather/genmirror.pub /etc/feather/genmirror.pub 2>/dev/null || true
+	fi
+	# Ensure the pinned trust anchor exists for verifying desktop-forwarded
+	# local archives as well as mirror metadata.
+	if [ ! -r "$PRP_GENMIRROR_PUBKEY" ] && [ -r /mnt/prp_rootfs/etc/feather/genmirror.pub ]; then
+		mkdir -p /etc/feather
+		cp /mnt/prp_rootfs/etc/feather/genmirror.pub /etc/feather/genmirror.pub 2>/dev/null || true
 	fi
 	# ftr fetches via curl or wget; PRP ships the busybox wget applet but its
 	# curated install may not symlink it. Ensure a `wget` exists for ftr.
@@ -251,7 +262,7 @@ else
 	SFDISK="$(find_real sfdisk)" || fail "sfdisk missing (util-linux-prp not installed)."
 	MKE2FS="$(find_real mke2fs)" || fail "mke2fs missing (e2fsprogs-prp not installed)."
 
-	umount "$TARGET_DEV" 2>/dev/null || true
+	release_target_loops "$TARGET_DEV"
 	log "writing nested GPT (peacock_boot 512MiB + peacock_root) into $TARGET_DEV"
 	printf 'label: gpt\nstart=%s, size=%s, type=L, name="peacock_boot"\nstart=%s, type=L, name="peacock_root"\n' \
 		"$BOOT_START" "$BOOT_SECTORS" "$ROOT_START" \
@@ -363,7 +374,9 @@ else
 $(local_pkg_archives "$LOCAL_PKG_DIR")
 EOF
 		[ $# -gt 0 ] || fail "forwarded package set is empty."
-		ftr install --root "$TARGET_MNT" --arch "$ARCH" \
+		LOCAL_FTR_PUBKEY="$(prp_local_pkg_pubkey || true)"
+		[ -n "$LOCAL_FTR_PUBKEY" ] || fail "missing genmirror trust anchor for forwarded package verification."
+		FTR_PUBKEY="$LOCAL_FTR_PUBKEY" ftr install --root "$TARGET_MNT" --arch "$ARCH" \
 			--apps-prefix "$TARGET_MNT/apps" \
 			--compat-prefix "$TARGET_MNT/compat" \
 			"$@" || fail "base package install failed (see log)."

@@ -48,7 +48,7 @@ fi
 # Bake a build tag into /init so on-device logs can confirm the exact image, and
 # substitute the rest of the @PRP_*@ tokens. The token list is single-sourced in
 # common.sh (substitute_prp_init) so the overlay's recovery re-entry copy matches.
-build_tag="prp-$(date -u +%Y%m%d)-$(sha256sum "$ROOTFS_SRC/init" | awk '{print substr($1,1,8)}')"
+build_tag="prp-${PRP_VERSION}-$(date -u +%Y%m%d)-$(sha256sum "$ROOTFS_SRC/init" | awk '{print substr($1,1,8)}')"
 substitute_prp_init "$INIT_SCRIPT" "$build_tag"
 
 # Enforce a unique PRP ramdisk by default.
@@ -201,6 +201,9 @@ done
 busybox_sbin_applets=(
   cttyhack
   mdev
+  reboot
+  poweroff
+  halt
 )
 for app in "${busybox_sbin_applets[@]}"; do
   ln -snf /sbin/busybox "$STAGE_DIR/sbin/$app"
@@ -348,6 +351,10 @@ ln -snf /sbin/busybox "$STAGE_DIR/bin/sh"
 if [[ -f "$INIT_SCRIPT" ]]; then
   chmod +x "$INIT_SCRIPT"
 fi
+
+# The shared PRP version must exist even on the standalone initramfs path,
+# where no feather-assembled rootfs is folded in.
+write_prp_version "$STAGE_DIR"
 
 OUT_RAMDISK="$OUT_DIR/initramfs.cpio.gz"
 OUT_RAMDISK_LZMA="$OUT_DIR/initramfs.cpio.lzma"

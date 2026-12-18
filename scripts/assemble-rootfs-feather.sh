@@ -326,6 +326,12 @@ fi
 } >"$STAGE/etc/prp/device.conf"
 echo "assemble: device.conf -> split=$_split slot=${_slot:-none} part=$_bootpart codename=$TARGET_NAME"
 
+# On-device /etc/prp/version: the shared PRP runtime version. prpd reports it
+# in its hello/state, and the same value goes into the MinKernel-readable
+# recovery image marker. Written last so it reflects the resolved version.
+write_prp_version "$STAGE"
+echo "assemble: version -> $PRP_VERSION"
+
 # On-device /etc/prp/firmware.conf: where the large vendor blobs live. Kept in
 # its own file rather than device.conf because init sources it directly, and
 # device.conf carries mkbootimg variables (PAGESIZE, BOARD_NAME, …) that would
