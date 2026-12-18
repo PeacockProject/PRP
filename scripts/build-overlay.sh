@@ -150,8 +150,8 @@ for app in \
   find xargs strings \
   ps top dmesg logread free df du stat uptime uname env id whoami \
   mount umount mountpoint blkid lsmod modprobe insmod rmmod \
-  mkdir rmdir mknod chmod chown ln mv cp rm sync sleep kill killall \
-  hexdump xxd md5sum sha1sum sha256sum \
+  mkdir rmdir mknod chmod chown ln mv cp rm touch mktemp sync sleep kill killall \
+  hexdump xxd od base64 md5sum sha1sum sha256sum timeout \
   vi less more \
   ip ifconfig route netstat ping ping6 nslookup \
   tar gzip gunzip zcat unzip \

@@ -55,10 +55,29 @@ list_disk() {
 	"$SFDISK" -d "$1" 2>/dev/null | while IFS= read -r line; do
 		case "$line" in *" : "*name=*) ;; *) continue ;; esac
 		dev="${line%% *}"
-		name="$(printf '%s' "$line" | sed -n 's/.*name="\([^"]*\)".*/\1/p')"
+		rest="${line#*name=\"}"
+		[ "$rest" != "$line" ] || continue
+		name="${rest%%\"*}"
 		[ -n "$name" ] || continue
 		is_denied "$name" && continue
-		secs="$(printf '%s' "$line" | sed -n 's/.*size= *\([0-9][0-9]*\).*/\1/p')"
+		rest="${line#*size=}"
+		[ "$rest" != "$line" ] || rest=""
+		while :; do
+			case "$rest" in
+				" "*) rest="${rest# }" ;;
+				*) break ;;
+			esac
+		done
+		secs=""
+		while :; do
+			case "$rest" in
+				[0-9]*)
+					secs="${secs}${rest%"${rest#?}"}"
+					rest="${rest#?}"
+					;;
+				*) break ;;
+			esac
+		done
 		[ -n "$secs" ] || secs=0
 		bytes=$((secs * 512))
 		[ "$bytes" -lt 8388608 ] && continue   # skip <8MiB; not real install targets

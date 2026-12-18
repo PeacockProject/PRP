@@ -47,9 +47,12 @@ DISK="$(detect_disk || true)"
 [ -n "$DISK" ] || exit 1
 
 # gpt_dev <gpt-name> -> /dev path of the partition with that exact GPT name.
+GPT_OUT="$("$SFDISK" -d "$DISK" 2>/dev/null || true)"
 gpt_dev() {
-	"$SFDISK" -d "$DISK" 2>/dev/null | while IFS= read -r line; do
-		nm="$(printf '%s' "$line" | sed -n 's/.*name="\([^"]*\)".*/\1/p')"
+	printf '%s\n' "$GPT_OUT" | while IFS= read -r line; do
+		rest="${line#*name=\"}"
+		[ "$rest" != "$line" ] || continue
+		nm="${rest%%\"*}"
 		[ "$nm" = "$1" ] || continue
 		printf '%s\n' "${line%% *}"
 		break
