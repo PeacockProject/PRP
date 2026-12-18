@@ -63,6 +63,10 @@ if [[ -f "$OUT_BIN" \
   && "$OUT_BIN" -nt "$PRP_ROOT/gui/tweetnacl.h" \
   && "$OUT_BIN" -nt "$PRP_ROOT/gui/prp_net_ui.c" \
   && "$OUT_BIN" -nt "$PRP_ROOT/gui/prp_net_ui.h" \
+  && "$OUT_BIN" -nt "$PRP_ROOT/gui/prp_desktop_state.c" \
+  && "$OUT_BIN" -nt "$PRP_ROOT/gui/prp_desktop_state.h" \
+  && "$OUT_BIN" -nt "$PRP_ROOT/gui/prp_desktop_overlay.c" \
+  && "$OUT_BIN" -nt "$PRP_ROOT/gui/prp_desktop_overlay.h" \
   && "$OUT_BIN" -nt "$PRP_ROOT/gui/prp_theme.h" \
   && "$OUT_BIN" -nt "$PRP_ROOT/gui/lv_conf.h" \
   && "$OUT_BIN" -nt "$PRP_ROOT/gui/prp_logo.c" \
@@ -110,6 +114,8 @@ SRCS=(
   "$PRP_ROOT/gui/tweetnacl.c"
   "$PRP_ROOT/gui/prp_wizard.c"
   "$PRP_ROOT/gui/prp_net_ui.c"
+  "$PRP_ROOT/gui/prp_desktop_state.c"
+  "$PRP_ROOT/gui/prp_desktop_overlay.c"
   "$PRP_ROOT/gui/prp_gui_sdl.c"
 )
 

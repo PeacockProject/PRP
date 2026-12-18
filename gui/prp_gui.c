@@ -41,6 +41,7 @@ LV_FONT_DECLARE(pk_mono_20);
 #include "prp_ui.h"
 #include "prp_wizard.h"
 #include "prp_net_ui.h"
+#include "prp_desktop_overlay.h"
 
 extern char **environ;
 
@@ -65,6 +66,7 @@ static prp_wizard_cfg_t g_wiz;
 static prp_flavor_cfg_t g_flavor;
 static const char *enumerate_install_targets(void);
 static void launch_wizard(void) {
+    if(prp_desktop_overlay_wizard_blocked() || prp_desktop_overlay_active()) return;
     // Defer the prp-targets scan until the wizard is opened: doing it before
     // the first frame delayed the splash by seconds on device.
     g_wiz.disks = enumerate_install_targets();
@@ -478,7 +480,7 @@ static void power_key_poll(void) {
         break;
     }
 
-    if(g_pwr_down && !g_pwr_menu_shown) {
+    if(g_pwr_down && !g_pwr_menu_shown && !prp_desktop_overlay_active()) {
         if(now_ms() - g_pwr_down_ms >= 800) {
             prp_ui_power_menu_show();
             g_pwr_menu_shown = true;
@@ -1068,6 +1070,16 @@ int main(int argc, char **argv) {
     ui_cfg.on_flavors = launch_flavors;
     uint64_t boot_start_us = now_us();
     prp_ui_build(&ui_cfg);
+    {
+        prp_desktop_overlay_cfg_t dcfg;
+        memset(&dcfg, 0, sizeof(dcfg));
+        dcfg.screen_w = (int)g_screen_w;
+        dcfg.screen_h = (int)g_screen_h;
+        dcfg.scale_pct = g_scale_pct;
+        dcfg.device_name = g_wiz.device_name;
+        dcfg.logo_paths = logo_paths;
+        prp_desktop_overlay_init(&dcfg);
+    }
     // Force an initial full-screen redraw even if LVGL decides the invalid area is smaller.
     lv_obj_invalidate(lv_scr_act());
     lv_refr_now(disp);
@@ -1301,6 +1313,7 @@ int main(int argc, char **argv) {
         usleep(5000);
     }
 
+    prp_desktop_overlay_shutdown();
     if(g_pwr_fd >= 0) close(g_pwr_fd);
     prp_fbdev_deinit(&fb);
     return 0;

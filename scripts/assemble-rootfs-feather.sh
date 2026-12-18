@@ -10,6 +10,7 @@
 #   1. peacock build-packages --arch <ARCH> the shared ports (busybox, dropbear,
 #      util-linux, peacock-splash, e2fsprogs, wpa_supplicant, …) → cached .feathers
 #   2. build the PRP GUI (build-gui.sh) → pack prp-gui.feather
+#      build prpd (build-prpd.sh) → pack prpd.feather
 #   3. pack prp-runtime.feather (the PRP init + /usr/lib/prp tree, incl. prp-net)
 #   4. generate prp-base.feather (layout=meta, depends on all of the above)
 #   5. ftr index + sign (build-local key) + ftr sync (file://) + ftr install --root
@@ -57,7 +58,7 @@ SHARED_PORTS=(busybox dropbear util-linux-prp e2fsprogs-prp peacock-splash wpa_s
 # the keyring — without it the installer has no package manager. curl-prp +
 # openssl-prp are the static-musl TLS stack: curl for ftr/GUI, and the openssl
 # CLI for BusyBox wget's validated-HTTPS helper.
-PRP_BASE_DEPS=(busybox dropbear util-linux-prp e2fsprogs-prp wpa_supplicant peacock-splash feather peacock-mkinitfs peacock-init-wrapper mkbootimg ca-certificates openssl-prp curl-prp prp-gui prp-runtime)
+PRP_BASE_DEPS=(busybox dropbear util-linux-prp e2fsprogs-prp wpa_supplicant peacock-splash feather peacock-mkinitfs peacock-init-wrapper mkbootimg ca-certificates openssl-prp curl-prp prp-gui prpd prp-runtime)
 
 WORK="$OUT_DIR/feather-assembly"
 REPO="$WORK/repo"; STAGE="$WORK/stage"; KEYS="$WORK/keys"
@@ -124,6 +125,15 @@ g="$WORK/pkg-gui"; mkdir -p "$g/files/usr/bin"
 cp "$GUI_BIN" "$g/files/usr/bin/prp-gui"
 printf '[package]\nname = "prp-gui"\nversion = "0.1.0"\n\n[install]\nlayout = "system"\n' >"$g/manifest.toml"
 ( cd "$g" && tar -czf "$REPO/prp-gui-0.1.0-$ARCH.feather" manifest.toml files )
+
+echo "assemble: packing prpd …"
+"$SCRIPT_DIR/build-prpd.sh" "$CFG" "$OUT_DIR"
+PRPD_BIN="$OUT_DIR/tools/prpd-out/$ARCH/prpd"
+[[ -f "$PRPD_BIN" ]] || die "prpd binary missing: $PRPD_BIN"
+pd="$WORK/pkg-prpd"; mkdir -p "$pd/files/usr/bin"
+cp "$PRPD_BIN" "$pd/files/usr/bin/prpd"
+printf '[package]\nname = "prpd"\nversion = "0.1.0"\n\n[install]\nlayout = "system"\n' >"$pd/manifest.toml"
+( cd "$pd" && tar -czf "$REPO/prpd-0.1.0-$ARCH.feather" manifest.toml files )
 
 echo "assemble: packing prp-runtime …"
 r="$WORK/pkg-runtime"; mkdir -p "$r/files"

@@ -37,6 +37,7 @@
 #include "prp_ui.h"
 #include "prp_wizard.h"
 #include "prp_net_ui.h"
+#include "prp_desktop_overlay.h"
 
 extern char **environ;
 
@@ -45,7 +46,10 @@ static int g_scale_pct = 100;
 
 static prp_wizard_cfg_t g_wiz;
 static prp_flavor_cfg_t g_flavor;
-static void launch_wizard(void) { prp_wizard_show(&g_wiz); }
+static void launch_wizard(void) {
+    if(prp_desktop_overlay_wizard_blocked() || prp_desktop_overlay_active()) return;
+    prp_wizard_show(&g_wiz);
+}
 static void launch_flavors(void) { prp_flavor_show(&g_flavor); }
 static void launch_network(void) {
     prp_net_ui_show(SDL_HOR_RES, SDL_VER_RES, g_scale_pct, g_wiz.wifi_ssids);
@@ -276,6 +280,16 @@ int main(int argc, char **argv) {
     cfg.on_network = launch_network;
     cfg.on_flavors = launch_flavors;
     prp_ui_build(&cfg);
+    {
+        prp_desktop_overlay_cfg_t dcfg;
+        memset(&dcfg, 0, sizeof(dcfg));
+        dcfg.screen_w = SDL_HOR_RES;
+        dcfg.screen_h = SDL_VER_RES;
+        dcfg.scale_pct = g_scale_pct;
+        dcfg.device_name = "QEMU x86_64";
+        dcfg.logo_paths = logo_paths;
+        prp_desktop_overlay_init(&dcfg);
+    }
 
     const char *stress = getenv("PRP_GUI_FORK_STRESS");
     if(stress && *stress) {
@@ -318,5 +332,6 @@ int main(int argc, char **argv) {
         usleep(5000);
     }
 
+    prp_desktop_overlay_shutdown();
     return 0;
 }

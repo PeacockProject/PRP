@@ -22,6 +22,7 @@
 #include "prp_wizard.h"
 #include "prp_net_ui.h"
 #include "blueprint.h"
+#include "prp_desktop_overlay.h"
 
 LV_FONT_DECLARE(pk_serif_30);
 LV_FONT_DECLARE(pk_serif_44);
@@ -604,12 +605,14 @@ static int capture_step(void) {
 
 static void next_cb(lv_event_t *e) {
     (void)e;
+    if(prp_desktop_overlay_wizard_blocked() || prp_desktop_overlay_active()) return;
     if(!capture_step()) return; /* blocked — validation failed, stay on the step */
     if(W.step == ST_CONFIRM) { W.step = ST_PROGRESS; render_step(); return; }
     if(W.step < ST_DONE) { W.step++; render_step(); }
 }
 static void back_cb(lv_event_t *e) {
     (void)e;
+    if(prp_desktop_overlay_wizard_blocked() || prp_desktop_overlay_active()) return;
     if(W.step == ST_WELCOME) { wizard_close(); return; }
     if(W.step == ST_OPTIONS) fetch_cancel();
     if(W.step > ST_WELCOME) { W.step--; render_step(); }
@@ -653,6 +656,7 @@ static void render_step(void) {
 
 void prp_wizard_show(const prp_wizard_cfg_t *cfg) {
     if(W.root) return;
+    if(prp_desktop_overlay_wizard_blocked() || prp_desktop_overlay_active()) return;
     memset(&W, 0, sizeof(W));
     W.cfg = *cfg;
     const int w = cfg->screen_w, h = cfg->screen_h;

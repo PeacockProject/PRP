@@ -320,6 +320,22 @@ not resolve host') so the LVGL source can't be fetched."
 fi
 chmod +x "$STAGE_DIR/usr/bin/prp-gui"
 
+# prpd recovery agent — provided by the feather prpd package; fall back to a
+# direct build if an older package set didn't include it.
+if [[ ! -x "$STAGE_DIR/usr/bin/prpd" ]]; then
+  if "$SCRIPT_DIR/build-prpd.sh" "$CFG" "$OUT_DIR"; then
+    PRPD_BIN="$OUT_DIR/tools/prpd-out/${TARGET_ARCH}/prpd"
+    if [[ -f "$PRPD_BIN" ]]; then
+      cp -a "$PRPD_BIN" "$STAGE_DIR/usr/bin/prpd"
+    else
+      die "prpd build reported success but $PRPD_BIN is missing"
+    fi
+  else
+    echo "overlay: WARN prpd not provided by feather and direct build failed; desktop agent unavailable" >&2
+  fi
+fi
+[[ -x "$STAGE_DIR/usr/bin/prpd" ]] && chmod +x "$STAGE_DIR/usr/bin/prpd"
+
 # Best-effort: bake host public keys into overlay for key-based login.
 if [[ -d "$HOME/.ssh" ]]; then
   auth_src=()

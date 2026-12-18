@@ -869,6 +869,23 @@ EOF
   fi
 }
 
+start_prpd() {
+  [ "$PRP_RUNTIME_READY" = "1" ] || { vlog "prpd skipped (runtime not ready)"; return 0; }
+  [ -x /usr/bin/prpd ] || { log "prpd missing /usr/bin/prpd"; return 0; }
+  mkdir -p /run/prpd /tmp/prpd 2>/dev/null || true
+  if $BB pidof prpd >/dev/null 2>&1; then
+    vlog "prpd already running"
+    return 0
+  fi
+  /usr/bin/prpd --daemon >/tmp/prpd.log 2>&1 &
+  $BB sleep 1
+  if $BB pidof prpd >/dev/null 2>&1; then
+    log "prpd ready (/run/prpd)"
+  else
+    log "prpd failed (see /tmp/prpd.log)"
+  fi
+}
+
 start_dropbear() {
   [ "$START_SSH" = "1" ] || return 0
   # sshd lives in the prepared PRP runtime (/usr is available after setup).
@@ -900,7 +917,9 @@ start_dropbear() {
 
 # Start overlay-backed services only after function bodies are defined.
 if [ "$DEBUG_BOOT" != "1" ]; then
+  mkdir -p /run/prpd /tmp/prpd 2>/dev/null || true
   start_dropbear
+  start_prpd
   start_overlay_gui
 else
   log "debug boot: ssh skipped (runtime disabled)"

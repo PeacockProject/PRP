@@ -11,6 +11,15 @@
 #   DONE                         success
 #   ERROR <text>                 fatal failure (installer stops)
 #
+# Optional ask channel for the desktop agent (prpd): when PRP_INSTALL_ASK=1,
+# the installer may print `ASK clock` / `ASK packages <pkg>...` on stdout and
+# reads one `OK <value>` or `NO` reply line from fd 3. Standalone GUI/CLI runs
+# leave it unset and keep fetching everything from the mirror themselves.
+#
+# The installer holds an exclusive flock on /run/prp-install.lock (override
+# with PRP_INSTALL_LOCK) so direct wizard runs and prpd-driven installs can
+# never overlap.
+#
 # Choices come from flags (mirroring the desktop builder):
 #   --flavor --desktop --dm --user --pass --host --disk
 #   --ntp / --no-ntp  override the clock-sync feature flag for this run
@@ -61,18 +70,16 @@ log()      { printf 'LOG %s\n' "$*"; }
 done_ok()  { printf 'DONE\n'; exit 0; }
 fail()     { printf 'ERROR %s\n' "$*"; exit 1; }
 
-# One-shot clock sync before an HTTPS fetch. prp-ntp owns the feature flag and
-# config; it prints disabled|valid <epoch>|synced <epoch>|failed. Best-effort:
-# a blocked NTP port must not stop the install; the fetch reports the real error.
-sync_clock() {
-	command -v prp-ntp >/dev/null 2>&1 || return 0
-	ntp_state=$(prp-ntp sync 2>/dev/null || true)
-	case "$ntp_state" in
-		synced\ *) log "clock synced via NTP" ;;
-		valid\ *|disabled) : ;;
-		*) log "WARN: clock sync failed; continuing" ;;
-	esac
-}
+# ---- shared locking + desktop ask channel -------------------------------------
+PRP_LIB_DIR="${PRP_LIB_DIR:-/usr/lib/prp}"
+if [ ! -r "$PRP_LIB_DIR/install-ask.sh" ]; then
+	fail "missing shared install helpers: $PRP_LIB_DIR/install-ask.sh"
+fi
+# shellcheck source=/usr/lib/prp/install-ask.sh
+. "$PRP_LIB_DIR/install-ask.sh"
+prp_install_lock
+prp_install_ask_init
+LOCAL_PKG_DIR=""
 
 # Normalize a desktop/dm/flavor choice to a package suffix (lowercase, spaces->-).
 slug() { printf '%s' "$1" | tr 'A-Z ' 'a-z-'; }
@@ -120,7 +127,6 @@ resolve_target() {
 # flavor finished booting) lives in a shared library so prp-install and
 # prp-flavor cannot drift. The library logs through log() above, so its lines
 # still reach the GUI protocol.
-PRP_LIB_DIR="${PRP_LIB_DIR:-/usr/lib/prp}"
 if [ ! -r "$PRP_LIB_DIR/flavor-glue.sh" ]; then
 	fail "missing shared flavor glue: $PRP_LIB_DIR/flavor-glue.sh"
 fi
@@ -135,11 +141,21 @@ if sim; then
 elif command -v prp-net >/dev/null 2>&1; then
 	st="$(prp-net status 2>/dev/null || echo disconnected)"
 	case "$st" in
-		disconnected|"") fail "No network. Connect to Wi-Fi first, then retry." ;;
+		disconnected|"")
+			if [ -n "${http_proxy:-}${https_proxy:-}${HTTP_PROXY:-}${HTTPS_PROXY:-}" ]; then
+				log "no on-device network; using desktop forwarded internet"
+			else
+				fail "No network. Connect to Wi-Fi first, then retry."
+			fi
+			;;
 		*) log "online: $st" ;;
 	esac
 else
-	log "prp-net not present; assuming an existing connection"
+	if [ -n "${http_proxy:-}${https_proxy:-}${HTTP_PROXY:-}${HTTPS_PROXY:-}" ]; then
+		log "prp-net not present; using desktop forwarded internet"
+	else
+		log "prp-net not present; assuming an existing connection"
+	fi
 fi
 progress 8
 
@@ -167,14 +183,27 @@ else
 		BB="$(command -v busybox 2>/dev/null || echo /usr/bin/busybox)"
 		[ -x "$BB" ] && ln -sf "$BB" /usr/bin/wget 2>/dev/null || true
 	fi
-	# Pre-flight sync to a scratch db: proves the mirror is reachable + verifies
-	# BEFORE we touch (format) the target. The real install re-syncs into the
-	# target-owned db so the installed system carries its own feather state.
+	# With prpd driving the install, ask the desktop for the base package set
+	# up front. If it uploads a verified local set we skip the remote mirror
+	# entirely (handy on restricted networks); a NO falls back to genmirror.
+	request_forwarded_packages || true
+	LOCAL_PKG_DIR="$PRP_LOCAL_PKG_DIR"
 	PREFLIGHT_DB="${PRP_PREFLIGHT_DB:-/run/feather-preflight}"
 	rm -rf "$PREFLIGHT_DB"; mkdir -p "$PREFLIGHT_DB"
 	sync_clock
-	log "syncing repository index (pre-flight)"
-	FTR_DB_ROOT="$PREFLIGHT_DB" ftr sync || fail "ftr sync failed - is genmirror reachable + configured in feather.conf?"
+	if [ -n "$LOCAL_PKG_DIR" ]; then
+		log "pre-flight package check (forwarded set)"
+		local_pkg_archives "$LOCAL_PKG_DIR" >/dev/null || fail "forwarded package set contains no .feather archives."
+		if [ -n "${DEVICE_CODENAME:-}" ]; then
+			case "$(local_pkg_archives "$LOCAL_PKG_DIR")" in
+				*"/device-${DEVICE_CODENAME}-"*|*"/device-${DEVICE_CODENAME}.feather"*) : ;;
+				*) fail "forwarded package set is missing device-${DEVICE_CODENAME}." ;;
+			esac
+		fi
+	else
+		log "syncing repository index (pre-flight)"
+		FTR_DB_ROOT="$PREFLIGHT_DB" ftr sync || prp_download_fail "ftr sync failed - is genmirror reachable + configured in feather.conf?"
+	fi
 	progress 18
 fi
 
@@ -277,16 +306,34 @@ else
 	export FTR_DB_ROOT="$TARGET_MNT/var/lib/feather"
 	mkdir -p "$FTR_DB_ROOT"
 	sync_clock
-	ftr sync || fail "ftr sync into target db failed."
+	if [ -z "$LOCAL_PKG_DIR" ]; then
+		# A desktop package request may still be retried if the mirror index
+		# turned out to be unreachable after the pre-flight passed.
+		ftr sync || {
+			if request_forwarded_packages; then
+				LOCAL_PKG_DIR="$PRP_LOCAL_PKG_DIR"
+			else
+				prp_download_fail "ftr sync into target db failed."
+			fi
+		}
+	fi
 
 	# PRP knows its target at compile time (DEVICE_CODENAME, baked into device.conf). Confirm the
 	# device metapackage is actually published in the synced index BEFORE installing, and fail loudly
 	# if it isn't — better than silently installing a base with no kernel/firmware/bootloader. Its
 	# depends then pull the whole device set (linux-<codename>, firmware-<codename>, bootloader).
 	if [ -n "${DEVICE_CODENAME:-}" ]; then
-		ftr info "device-${DEVICE_CODENAME}" >/dev/null 2>&1 \
-			|| fail "device package 'device-${DEVICE_CODENAME}' is not in the repo index — this device may be unsupported or not yet published. Aborting before install."
-		log "device package device-${DEVICE_CODENAME} found; its deps pull the kernel + firmware"
+		if [ -n "$LOCAL_PKG_DIR" ]; then
+			case "$(local_pkg_archives "$LOCAL_PKG_DIR")" in
+				*"/device-${DEVICE_CODENAME}-"*|*"/device-${DEVICE_CODENAME}.feather"*) : ;;
+				*) fail "forwarded package set is missing device-${DEVICE_CODENAME}." ;;
+			esac
+			log "device package device-${DEVICE_CODENAME} present in forwarded set"
+		else
+			ftr info "device-${DEVICE_CODENAME}" >/dev/null 2>&1 \
+				|| prp_download_fail "device package 'device-${DEVICE_CODENAME}' is not in the repo index. This device may be unsupported or not yet published; aborting before install."
+			log "device package device-${DEVICE_CODENAME} found; its deps pull the kernel + firmware"
+		fi
 	fi
 
 	# Resolve the active-slot boot partition so the bootloader package's
@@ -306,11 +353,27 @@ else
 	# 4a. Peacock base at the target root. System packages land at their final
 	#     paths; /apps and /compat overlays land under the target.
 	log "installing Peacock base into /"
-	# shellcheck disable=SC2086
-	ftr install --root "$TARGET_MNT" --arch "$ARCH" \
-		--apps-prefix "$TARGET_MNT/apps" \
-		--compat-prefix "$TARGET_MNT/compat" \
-		$BASE_PKGS || fail "base package install failed (see log)."
+	if [ -n "$LOCAL_PKG_DIR" ]; then
+		# Local archives are verified through their sidecar .sig files by ftr.
+		# Build the argument list in dependency order (order.txt when supplied).
+		set --
+		while IFS= read -r pkg_file; do
+			set -- "$@" "$pkg_file"
+		done <<EOF
+$(local_pkg_archives "$LOCAL_PKG_DIR")
+EOF
+		[ $# -gt 0 ] || fail "forwarded package set is empty."
+		ftr install --root "$TARGET_MNT" --arch "$ARCH" \
+			--apps-prefix "$TARGET_MNT/apps" \
+			--compat-prefix "$TARGET_MNT/compat" \
+			"$@" || fail "base package install failed (see log)."
+	else
+		# shellcheck disable=SC2086
+		ftr install --root "$TARGET_MNT" --arch "$ARCH" \
+			--apps-prefix "$TARGET_MNT/apps" \
+			--compat-prefix "$TARGET_MNT/compat" \
+			$BASE_PKGS || prp_download_fail "base package install failed (see log)."
+	fi
 	progress 50
 
 	# 4b. The distro flavor base via its install blueprint. peacock-base pulled peacock-oobe into
@@ -337,7 +400,7 @@ else
 		--base "$BP_BASE" --pubkey /etc/feather/genmirror.pub \
 		--root "$TARGET_MNT" \
 		--set flavor="$FLAVOR_SLUG" --set arch="$ARCH" --set target="$TARGET_MNT" \
-		|| fail "flavor base blueprint failed (network? digest mismatch?)."
+		|| prp_download_fail "flavor base blueprint failed (network? digest mismatch?)."
 	# Bake the peacock guest-glue (flavor-ready signal) so peacock-init can supervise boot.
 	apply_flavor_glue "$FLAVOR_ROOT"
 	progress 66
