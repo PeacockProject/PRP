@@ -178,6 +178,22 @@ pmsg_mark() {
   fi
 }
 
+ensure_loopback_up() {
+  # Dropbear's reverse port forwarding binds 127.0.0.1; without lo up that
+  # fails with EADDRNOTAVAIL and the desktop cannot forward packages.
+  $BB ip link set lo up >/dev/null 2>&1 || \
+    $BB ifconfig lo 127.0.0.1 netmask 255.0.0.0 up >/dev/null 2>&1 || true
+  if ! $BB ip addr show lo 2>/dev/null | $BB grep -q '127\.0\.0\.1'; then
+    $BB ip addr add 127.0.0.1/8 dev lo >/dev/null 2>&1 || \
+      $BB ifconfig lo 127.0.0.1 netmask 255.0.0.0 up >/dev/null 2>&1 || true
+  fi
+  if $BB ip addr show lo 2>/dev/null | $BB grep -q '127\.0\.0\.1'; then
+    log "loopback up"
+  else
+    log "loopback unavailable"
+  fi
+}
+
 find_debug_dev() {
   local d=""
   for d in \
@@ -510,6 +526,7 @@ if [ "$PRP_RECOVERY_SESSION" != "1" ] && [ -x /sbin/mdev ]; then
   echo /sbin/mdev > /proc/sys/kernel/hotplug 2>/dev/null || true
   /sbin/mdev -s >/dev/null 2>&1 || true
 fi
+ensure_loopback_up
 silence_text_consoles
 pmsg_mark "stage=mdev-scanned"
 mount_debug_partition || true

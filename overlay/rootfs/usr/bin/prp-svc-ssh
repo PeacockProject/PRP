@@ -31,6 +31,24 @@ prp_set_sysctl() {
 
 prp_ssh_log "svc start port=$PORT blank=$ALLOW_BLANK"
 
+# Reverse port forwarding (desktop internet forwarding) binds 127.0.0.1.
+# Keep this here too: the GUI can restart SSH outside the main init path.
+prp_ensure_loopback() {
+  ip link set lo up >/dev/null 2>&1 || \
+    ifconfig lo 127.0.0.1 netmask 255.0.0.0 up >/dev/null 2>&1 || true
+  if ! ip addr show lo 2>/dev/null | grep -q '127\.0\.0\.1'; then
+    ip addr add 127.0.0.1/8 dev lo >/dev/null 2>&1 || \
+      ifconfig lo 127.0.0.1 netmask 255.0.0.0 up >/dev/null 2>&1 || true
+  fi
+  if ip addr show lo 2>/dev/null | grep -q '127\.0\.0\.1'; then
+    prp_ssh_log "loopback up"
+    return 0
+  fi
+  prp_ssh_log "loopback unavailable"
+  return 1
+}
+prp_ensure_loopback || true
+
 mkdir -p /etc "$KEYDIR" /root/.ssh /var/run
 mkdir -p /dev/pts /bin
 
