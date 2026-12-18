@@ -35,21 +35,29 @@ if [[ "$HEADER_VERSION" -ge 2 ]]; then
       # Split a concatenated zImage (Image.gz + FDT) on the fly.
       _split_dir="$OUT_DIR/bootimg-split"
       mkdir -p "$_split_dir"
-      python3 - "$KERNEL_PATH" "$_split_dir" <<'PY'
+      if python3 - "$KERNEL_PATH" "$_split_dir" <<'PY'
 import sys
 from pathlib import Path
 z = Path(sys.argv[1]).read_bytes()
 magic = b"\xd0\x0d\xfe\xed"
 idx = z.rfind(magic)
 if idx < 0:
-    raise SystemExit(f"no FDT magic in {sys.argv[1]}; cannot split for header v2")
+    raise SystemExit(2)
 out = Path(sys.argv[2])
 (out / "Image.gz").write_bytes(z[:idx])
 (out / "dtb").write_bytes(z[idx:])
 print(f"bootimg: split zImage -> Image.gz ({idx} B) + dtb ({len(z)-idx} B)")
 PY
-      KERNEL_PATH="$_split_dir/Image.gz"
-      DTB_PATH="$_split_dir/dtb"
+      then
+        KERNEL_PATH="$_split_dir/Image.gz"
+        DTB_PATH="$_split_dir/dtb"
+      elif [[ $? -eq 2 ]]; then
+        # No FDT trailer: the bootloader supplies the DT (MT6765), so keep the
+        # kernel payload as-is and omit --dtb.
+        echo "bootimg: no FDT magic in $KERNEL_PATH; packing kernel as-is" >&2
+      else
+        exit 1
+      fi
     fi
   fi
 fi
