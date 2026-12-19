@@ -188,6 +188,9 @@ busybox_bin_applets=(
   blkid
   mountpoint
   mkdir rmdir mknod chmod chown ln mv cp rm
+  # Install blueprints run before the target's own busybox links exist; these
+  # applets must resolve in the recovery initramfs itself.
+  touch mktemp od base64 timeout
   uname env export id
   hexdump xxd
   vi less
