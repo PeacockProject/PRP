@@ -132,6 +132,7 @@ PRPD_BIN="$OUT_DIR/tools/prpd-out/$ARCH/prpd"
 [[ -f "$PRPD_BIN" ]] || die "prpd binary missing: $PRPD_BIN"
 pd="$WORK/pkg-prpd"; mkdir -p "$pd/files/usr/bin"
 cp "$PRPD_BIN" "$pd/files/usr/bin/prpd"
+zig cc -target "$ZIG_TARGET" -static -Os -s -DPROTOCOL=1 "$SCRIPT_DIR/webusb.c" -lpthread -o "$pd/files/usr/bin/peacock-webusb"
 printf '[package]\nname = "prpd"\nversion = "0.1.0"\n\n[install]\nlayout = "system"\n' >"$pd/manifest.toml"
 ( cd "$pd" && tar -czf "$REPO/prpd-0.1.0-$ARCH.feather" manifest.toml files )
 

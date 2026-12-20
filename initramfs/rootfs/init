@@ -998,7 +998,25 @@ setup_usb_configfs_gadget() {
       ;;
   esac
 
-  printf '%s' "$udc" > "$gad/UDC" 2>/dev/null || return 1
+  # Preserve RNDIS on kernels or controllers without FunctionFS capacity.
+  local webpid=""
+  if [ "$mode" = "rndis" ] && [ -x "/usr/bin/peacock-webusb" ] && $BB mkdir -p "$gad/functions/ffs.peacock" /dev/ffs-peacock &&
+      $BB mount -t functionfs peacock /dev/ffs-peacock; then
+    /usr/bin/peacock-webusb </dev/null >/dev/null 2>&1 &
+    webpid=$!
+    for retry in 1 2 3 4 5 6 7 8 9 10; do
+      [ -e /dev/ffs-peacock/ep2 ] && break
+      $BB sleep 0.1
+    done
+    if [ -e /dev/ffs-peacock/ep2 ]; then
+      $BB ln -s "$gad/functions/ffs.peacock" "$gad/configs/c.1/ffs.peacock"
+    fi
+  fi
+  if ! printf '%s' "$udc" > "$gad/UDC" 2>/dev/null; then
+    $BB rm -f "$gad/configs/c.1/ffs.peacock"
+    [ -z "$webpid" ] || kill "$webpid" 2>/dev/null || true
+    printf '%s' "$udc" > "$gad/UDC" 2>/dev/null || return 1
+  fi
   echo "$udc"
   return 0
 }
@@ -1042,8 +1060,10 @@ start_adbd_usb() {
     fi
   done
   vlog "usb_base=${usb_base:-none}"
-  if [ -z "$usb_base" ]; then
+  if [ -z "$usb_base" ] || { [ "$mode" = "rndis" ] && [ -x /usr/bin/peacock-webusb ]; }; then
     configfs_udc="$(setup_usb_configfs_gadget "$mode" 2>/dev/null || true)"
+  fi
+  if [ -n "$configfs_udc" ] || [ -z "$usb_base" ]; then
     if [ -n "$configfs_udc" ]; then
       use_configfs="1"
       mode="rndis"
