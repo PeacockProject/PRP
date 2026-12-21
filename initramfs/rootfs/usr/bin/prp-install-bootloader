@@ -53,7 +53,6 @@ log "kernel: $KERNEL${DTB:+   dtb: $DTB}"
 # --- 1. installed-system initramfs (finds LABEL=ROOT in the container) ---------
 RAMDISK="$BOOTDIR/initramfs.cpio.gz"
 mkargs="--device $DEVICE_CODENAME --arch $ARCH --init openrc --root-label $ROOT_LABEL --busybox $BUSYBOX --output $RAMDISK"
-command -v resize2fs >/dev/null 2>&1 && mkargs="$mkargs --resize2fs $(command -v resize2fs)"
 [ -f /usr/bin/peacock-splash ] && mkargs="$mkargs --splash /usr/bin/peacock-splash"
 log "generating installed-system initramfs (root=$ROOT_LABEL)"
 # shellcheck disable=SC2086
