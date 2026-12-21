@@ -260,6 +260,8 @@ else
   echo "overlay: dropbear build failed; continuing without ssh (GUI/tty recovery unaffected)" >&2
 fi
 if [[ "$dropbear_ok" == "1" ]]; then
+  # Dropbear handles SSH, but modern scp requests its external SFTP subsystem.
+  [[ -x "$STAGE_DIR/usr/libexec/sftp-server" ]] || die "missing sftp-server in PRP base"
   ln -snf /usr/bin/dbclient "$STAGE_DIR/usr/bin/ssh"
   chmod +x "$STAGE_DIR/usr/sbin/dropbear" "$STAGE_DIR/usr/sbin/dropbearkey" "$STAGE_DIR/usr/bin/dbclient" "$STAGE_DIR/usr/bin/scp" 2>/dev/null || true
 fi

@@ -52,13 +52,13 @@ done
 # lean static-musl subset (fdisk/sfdisk/blkid/partx/losetup) — self-contained, so
 # PRP needs no glibc/ncurses/readline. wpa_supplicant + e2fsprogs land later;
 # absent ports are skipped with a warn.
-SHARED_PORTS=(busybox dropbear util-linux-prp e2fsprogs-prp peacock-splash wpa_supplicant peacock-mkinitfs peacock-init-wrapper mkbootimg ca-certificates openssl-prp curl-prp)
+SHARED_PORTS=(busybox dropbear sftp-server util-linux-prp e2fsprogs-prp peacock-splash wpa_supplicant peacock-mkinitfs peacock-init-wrapper mkbootimg ca-certificates openssl-prp curl-prp)
 # The dep list baked into the prp-base metapackage (names only). `feather` ships
 # ftr itself so the on-device installer (prp-install) can sync + install + manage
 # the keyring — without it the installer has no package manager. curl-prp +
 # openssl-prp are the static-musl TLS stack: curl for ftr/GUI, and the openssl
 # CLI for BusyBox wget's validated-HTTPS helper.
-PRP_BASE_DEPS=(busybox dropbear util-linux-prp e2fsprogs-prp wpa_supplicant peacock-splash feather peacock-mkinitfs peacock-init-wrapper mkbootimg ca-certificates openssl-prp curl-prp prp-gui prpd prp-runtime)
+PRP_BASE_DEPS=(busybox dropbear sftp-server util-linux-prp e2fsprogs-prp wpa_supplicant peacock-splash feather peacock-mkinitfs peacock-init-wrapper mkbootimg ca-certificates openssl-prp curl-prp prp-gui prpd prp-runtime)
 
 WORK="$OUT_DIR/feather-assembly"
 REPO="$WORK/repo"; STAGE="$WORK/stage"; KEYS="$WORK/keys"

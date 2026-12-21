@@ -15,7 +15,7 @@ Examples:
   $0 ${TARGET}:/tmp/file.bin ./file.bin
 
 Notes:
-  - This wrapper forces legacy SCP protocol (-O), required for Dropbear targets.
+  - For older PRP images without SFTP, pass -O as an extra argument.
   - If neither side includes host:, destination is treated as a path on ${TARGET}.
 EOF
   exit 1
@@ -54,7 +54,6 @@ elif (( remote_src == 1 && remote_dst == 0 )); then
 fi
 
 exec scp \
-  -O \
   -P "$PORT" \
   -o StrictHostKeyChecking=accept-new \
   -o UserKnownHostsFile="$KNOWN_HOSTS" \
