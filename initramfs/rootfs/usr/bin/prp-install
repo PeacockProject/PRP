@@ -197,7 +197,22 @@ else
 	# With prpd driving the install, ask the desktop for the base package set
 	# up front. If it uploads a verified local set we skip the remote mirror
 	# entirely (handy on restricted networks); a NO falls back to genmirror.
-	request_forwarded_packages || true
+	PORT_KEY=/etc/feather/port.pub
+	if [ -f "$PORT_KEY" ]; then
+		request_forwarded_packages || fail "development recovery requires signed packages from Peacock GUI."
+		[ -n "${DEVICE_CODENAME:-}" ] && [ -f "$PRP_LOCAL_PKG_DIR/device-$DEVICE_CODENAME.feather" ] ||
+		    fail "missing local device package for development recovery."
+		while IFS= read -r archive; do
+			[ -s "$archive.sig" ] || fail "missing signature for development install: $archive"
+		done <<EOF
+$(local_pkg_archives "$PRP_LOCAL_PKG_DIR")
+EOF
+		# Isolate development trust from the installed OS and mirror sync.
+		PORT_KEYRING="$(mktemp -d /run/port-keys.XXXXXX)" || fail "cannot create port keyring"
+		FTR_KEYRING="$PORT_KEYRING" ftr key add "$PRP_GENMIRROR_PUBKEY" "$PORT_KEY" || fail "cannot load development keys"
+	else
+		request_forwarded_packages || true
+	fi
 	LOCAL_PKG_DIR="$PRP_LOCAL_PKG_DIR"
 	PREFLIGHT_DB="${PRP_PREFLIGHT_DB:-/run/feather-preflight}"
 	rm -rf "$PREFLIGHT_DB"; mkdir -p "$PREFLIGHT_DB"
@@ -376,7 +391,10 @@ EOF
 		[ $# -gt 0 ] || fail "forwarded package set is empty."
 		LOCAL_FTR_PUBKEY="$(prp_local_pkg_pubkey || true)"
 		[ -n "$LOCAL_FTR_PUBKEY" ] || fail "missing genmirror trust anchor for forwarded package verification."
-		FTR_PUBKEY="$LOCAL_FTR_PUBKEY" ftr install --root "$TARGET_MNT" --arch "$ARCH" \
+		if [ -f "$PORT_KEY" ]; then
+			LOCAL_FTR_PUBKEY=""
+		fi
+		FTR_KEYRING="${PORT_KEYRING:-${FTR_KEYRING:-}}" FTR_PUBKEY="$LOCAL_FTR_PUBKEY" ftr install --root "$TARGET_MNT" --arch "$ARCH" \
 			--apps-prefix "$TARGET_MNT/apps" \
 			--compat-prefix "$TARGET_MNT/compat" \
 			"$@" || fail "base package install failed (see log)."
