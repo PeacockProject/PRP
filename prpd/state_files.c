@@ -161,6 +161,11 @@ void snapshot_last_result_json(daemon_t *d, sbuf *b) {
 
 void snapshot_device_json(daemon_t *d, sbuf *b) {
     sb_putc(b, '{');
+    char *key = util_read_file("/etc/feather/port.pub", NULL);
+    if (key) {
+        sb_json_key(b, "portKey"); sb_json_str(b, key); sb_putc(b, ',');
+        free(key);
+    }
     sb_json_key(b, "codename"); sb_json_str(b, d->codename); sb_putc(b, ',');
     sb_json_key(b, "port"); sb_json_str(b, d->port); sb_putc(b, ',');
     sb_json_key(b, "name"); sb_json_str(b, d->device_name); sb_putc(b, ',');
