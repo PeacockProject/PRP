@@ -944,6 +944,23 @@ fi
 vlog "initramfs booted"
 log "build $BUILD_TAG"
 
+# Match Linux g_ffs with CONFIG_USB_FUNCTIONFS_RNDIS. The shared
+# FunctionFS VID/PID avoids Samsung's VID-specific Windows bus driver.
+# EF/02/01 tells Windows to group RNDIS using its interface association.
+set_usb_identity() {
+  case "$2" in
+    webusb) set -- "$1" 0x1d6b 0x0105 0x0103 0xef 0x02 0x01 ;;
+    acm)    set -- "$1" 0x04e8 0x6860 0x0100 0 0 0 ;;
+    *)      set -- "$1" 0x04e8 0x6863 0x0100 0 0 0 ;;
+  esac
+  printf '%s' "$2" > "$1/idVendor" &&
+    printf '%s' "$3" > "$1/idProduct" &&
+    printf '%s' "$4" > "$1/bcdDevice" &&
+    printf '%s' "$5" > "$1/bDeviceClass" &&
+    printf '%s' "$6" > "$1/bDeviceSubClass" &&
+    printf '%s' "$7" > "$1/bDeviceProtocol"
+}
+
 setup_usb_configfs_gadget() {
   local mode="$1"
   local gad="/sys/kernel/config/usb_gadget/prp"
@@ -965,12 +982,7 @@ setup_usb_configfs_gadget() {
     mkdir -p "$gad" || return 1
   fi
 
-  printf '%s' "0x04e8" > "$gad/idVendor" 2>/dev/null || true
-  case "$mode" in
-    rndis) printf '%s' "0x6863" > "$gad/idProduct" 2>/dev/null || true ;;
-    acm) printf '%s' "0x6860" > "$gad/idProduct" 2>/dev/null || true ;;
-    *) printf '%s' "0x6863" > "$gad/idProduct" 2>/dev/null || true ;;
-  esac
+  set_usb_identity "$gad" "$mode" || return 1
 
   mkdir -p "$gad/strings/0x409" "$gad/configs/c.1/strings/0x409" || return 1
   printf '%s' "$USB_SERIAL_TAG" > "$gad/strings/0x409/serialnumber" 2>/dev/null || true
@@ -1010,28 +1022,25 @@ setup_usb_configfs_gadget() {
     done
     if [ -e /dev/ffs-peacock/ep2 ] &&
         $BB ln -s "$gad/functions/ffs.peacock" "$gad/configs/c.1/ffs.peacock"; then
-      # Enable Microsoft OS 1.0 before enumeration. Keep RNDIS on its
-      # network driver and use a fresh revision for Windows descriptor caching.
+      # Keep the legacy RNDIS-only identity out of the composite path.
+      set_usb_identity "$gad" webusb || return 1
+      # Advertise RNDIS and WinUSB on separate child devices.
       os="$gad/os_desc"
-      if [ -d "$os" ] &&
+      { [ -d "$os" ] &&
           printf RNDIS > "$gad/functions/rndis.usb0/os_desc/interface.rndis/compatible_id" &&
           printf 5162001 > "$gad/functions/rndis.usb0/os_desc/interface.rndis/sub_compatible_id" &&
           printf MSFT100 > "$os/qw_sign" &&
           printf 0xcd > "$os/b_vendor_code" &&
           { [ -L "$os/c.1" ] || $BB ln -s "$gad/configs/c.1" "$os/c.1"; } &&
-          printf 1 > "$os/use"; then
-        printf 0x0102 > "$gad/bcdDevice"
-      else
-        echo "Microsoft USB descriptors unavailable" >&2
-      fi
+          printf 1 > "$os/use"; } || echo "Microsoft USB descriptors unavailable" >&2
     fi
   fi
   if ! printf '%s' "$udc" > "$gad/UDC" 2>/dev/null; then
     if [ -L "$gad/os_desc/c.1" ]; then
       printf 0 > "$gad/os_desc/use"
       $BB rm -f "$gad/os_desc/c.1"
-      printf 0x0100 > "$gad/bcdDevice"
     fi
+    set_usb_identity "$gad" rndis || return 1
     $BB rm -f "$gad/configs/c.1/ffs.peacock"
     [ -z "$webpid" ] || kill "$webpid" 2>/dev/null || true
     printf '%s' "$udc" > "$gad/UDC" 2>/dev/null || return 1
