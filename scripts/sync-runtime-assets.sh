@@ -105,7 +105,6 @@ copy_from_rootfs() {
 # Keep the ramdisk small enough for recovery partition constraints.
 # Subpartition mounting uses busybox loop-offset support from initramfs/TWRP assets.
 rootfs_bins=(
-  /usr/bin/peacock-splash
   /usr/sbin/dropbear
   /usr/sbin/dropbearkey
   /usr/bin/dbclient

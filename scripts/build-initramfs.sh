@@ -215,6 +215,9 @@ done
 # Copy optional runtime payload from rootfs sync.
 if [[ -d "$ROOTFS_RUNTIME_DIR" ]] && find "$ROOTFS_RUNTIME_DIR" -mindepth 1 -maxdepth 1 | read -r _; then
   cp -a "$ROOTFS_RUNTIME_DIR"/. "$STAGE_DIR"/
+  # Older sync-assets trees can contain the previous boot logo. The overlay
+  # supplies the signed splash package, with a source build fallback below.
+  rm -f "$STAGE_DIR/usr/bin/peacock-splash"
   # Keep initramfs lean enough for RECOVERY partition limits.
   # fdisk and its heavy readline/ncurses deps belong to PRP_ROOTFS overlay, not ramdisk.
   rm -f \
@@ -250,39 +253,6 @@ if [[ ! -x "$STAGE_DIR/usr/bin/peacock-splash" ]] && [[ -x /usr/bin/peacock-spla
   mkdir -p "$STAGE_DIR/usr/bin"
   cp -a /usr/bin/peacock-splash "$STAGE_DIR/usr/bin/peacock-splash"
   chmod +x "$STAGE_DIR/usr/bin/peacock-splash"
-fi
-
-# If rootfs runtime doesn't provide peacock-splash, copy a known-working binary
-# from the current Peacock boot.img ramdisk.
-if [[ ! -x "$STAGE_DIR/usr/bin/peacock-splash" ]]; then
-  BOOTIMG_SRC="${BOOTIMG_ASSET_SOURCE:-$HOME/.local/var/peacock/boot.img}"
-  if [[ -f "$BOOTIMG_SRC" ]]; then
-    _tmp="$(mktemp -d)"
-    if python3 - "$BOOTIMG_SRC" "$_tmp/rd.gz" <<'PY'
-import struct
-import sys
-
-img = open(sys.argv[1], "rb").read()
-if len(img) < 608 or img[:8] != b"ANDROID!":
-    raise SystemExit(1)
-page = struct.unpack_from("<I", img, 36)[0]
-ksz = struct.unpack_from("<I", img, 8)[0]
-rsz = struct.unpack_from("<I", img, 16)[0]
-rstart = page * (((ksz + page - 1) // page) + 1)
-ramdisk = img[rstart:rstart + rsz]
-open(sys.argv[2], "wb").write(ramdisk)
-PY
-    then
-      if gzip -dc "$_tmp/rd.gz" | (cd "$_tmp" && cpio -id --quiet 'bin/peacock-splash' './bin/peacock-splash' 2>/dev/null); then
-        if [[ -f "$_tmp/bin/peacock-splash" ]]; then
-          mkdir -p "$STAGE_DIR/usr/bin"
-          cp -a "$_tmp/bin/peacock-splash" "$STAGE_DIR/usr/bin/peacock-splash"
-          chmod +x "$STAGE_DIR/usr/bin/peacock-splash"
-        fi
-      fi
-    fi
-    rm -rf "$_tmp"
-  fi
 fi
 
 # Ensure peacock-splash binary matches target architecture.
