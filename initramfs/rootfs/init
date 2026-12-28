@@ -1008,11 +1008,30 @@ setup_usb_configfs_gadget() {
       [ -e /dev/ffs-peacock/ep2 ] && break
       $BB sleep 0.1
     done
-    if [ -e /dev/ffs-peacock/ep2 ]; then
-      $BB ln -s "$gad/functions/ffs.peacock" "$gad/configs/c.1/ffs.peacock"
+    if [ -e /dev/ffs-peacock/ep2 ] &&
+        $BB ln -s "$gad/functions/ffs.peacock" "$gad/configs/c.1/ffs.peacock"; then
+      # Enable Microsoft OS 1.0 before enumeration. Keep RNDIS on its
+      # network driver and use a fresh revision for Windows descriptor caching.
+      os="$gad/os_desc"
+      if [ -d "$os" ] &&
+          printf RNDIS > "$gad/functions/rndis.usb0/os_desc/interface.rndis/compatible_id" &&
+          printf 5162001 > "$gad/functions/rndis.usb0/os_desc/interface.rndis/sub_compatible_id" &&
+          printf MSFT100 > "$os/qw_sign" &&
+          printf 0xcd > "$os/b_vendor_code" &&
+          { [ -L "$os/c.1" ] || $BB ln -s "$gad/configs/c.1" "$os/c.1"; } &&
+          printf 1 > "$os/use"; then
+        printf 0x0102 > "$gad/bcdDevice"
+      else
+        echo "Microsoft USB descriptors unavailable" >&2
+      fi
     fi
   fi
   if ! printf '%s' "$udc" > "$gad/UDC" 2>/dev/null; then
+    if [ -L "$gad/os_desc/c.1" ]; then
+      printf 0 > "$gad/os_desc/use"
+      $BB rm -f "$gad/os_desc/c.1"
+      printf 0x0100 > "$gad/bcdDevice"
+    fi
     $BB rm -f "$gad/configs/c.1/ffs.peacock"
     [ -z "$webpid" ] || kill "$webpid" 2>/dev/null || true
     printf '%s' "$udc" > "$gad/UDC" 2>/dev/null || return 1

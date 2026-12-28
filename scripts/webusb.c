@@ -21,12 +21,39 @@
 #define DESCRIPTORS(lo, hi)                                                    \
   9, 4, 0, 0, 2, 255, 80, PROTOCOL, 1, 7, 5, 1, 2, lo, hi, 0, 7, 5, 129, 2,    \
       lo, hi, 0
-// FunctionFS v2, full and high speed, little endian.
-static const uint8_t descriptors[] = {
+// FunctionFS v2 on little-endian targets. Interface 0 is local to FFS,
+// which maps it to the composite interface number after RNDIS.
+static const uint8_t legacy[] = {
     3,0,0,0, 66,0,0,0, 3,0,0,0, 3,0,0,0, 3,0,0,0,
     DESCRIPTORS(64,0), DESCRIPTORS(0,2)
 };
-_Static_assert(sizeof descriptors == 66, "invalid USB descriptor length");
+
+// Linux converts these NUL-terminated strings to UTF-16 on the wire.
+// Use the singular REG_SZ form supported by composite.c and Chromium.
+static const struct __attribute__((packed)) {
+  uint8_t header[70];
+  uint8_t compatible[35];
+  uint8_t property[21];
+  char name[20];
+  uint32_t data_length;
+  char guid[39];
+} descriptors = {
+    // FS | HS | MS_OS, three descriptors per speed, two OS records.
+    .header = {3,0,0,0, sizeof descriptors,0,0,0, 11,0,0,0,
+               3,0,0,0, 3,0,0,0, 2,0,0,0,
+               DESCRIPTORS(64,0), DESCRIPTORS(0,2)},
+    // Older Android kernels require bcdVersion 1 in the FFS input.
+    // The gadget core supplies 0x0100 in the host-facing descriptor.
+    .compatible = {0, 35,0,0,0, 1,0, 4,0, 1,0,
+                   0,1, 'W','I','N','U','S','B'},
+    .property = {0, 84,0,0,0, 1,0, 5,0, 1,0,
+                 73,0,0,0, 1,0,0,0, 20,0},
+    .name = "DeviceInterfaceGUID",
+    .data_length = 39,
+    .guid = "{62BE45B3-A31F-45E0-A240-4CFF61B6B53D}",
+};
+_Static_assert(sizeof descriptors == 189 && sizeof legacy == 66,
+               "invalid USB descriptor length");
 static const uint8_t strings[] = {2,   0,   0,   0,   26,  0,   0,   0, 1,
                                   0,   0,   0,   1,   0,   0,   0,   9, 4,
                                   'P', 'e', 'a', 'c', 'o', 'c', 'k', 0};
@@ -142,7 +169,8 @@ int main(void) {
     return 1;
   int control = open("ep0", O_RDWR);
   if (control < 0 ||
-      write(control, descriptors, sizeof descriptors) != sizeof descriptors ||
+      (write(control, &descriptors, sizeof descriptors) != sizeof descriptors &&
+       write(control, legacy, sizeof legacy) != sizeof legacy) ||
       write(control, strings, sizeof strings) != sizeof strings)
     return 1;
   input = open("ep1", O_RDONLY);
