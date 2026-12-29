@@ -13,6 +13,7 @@ typedef struct {
     const char *desc;    // one-line explanation (optional, NULL to omit)
     const char *icon;    // an LV_SYMBOL_* glyph (optional, NULL to omit)
     const char *cmd;     // passed to cfg.run_cmd on tap; NULL = no command
+    void (*open)(void);  // opens a screen of its own instead of running cmd (optional)
 } prp_ui_item_t;
 
 typedef struct {

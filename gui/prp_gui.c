@@ -38,6 +38,7 @@ LV_FONT_DECLARE(pk_mono_20);
 #include "prp_fbdev.h"
 #include "blueprint.h"
 #include "prp_flavor_ui.h"
+#include "prp_term_ui.h"
 #include "prp_logo.h"
 #include "prp_ui.h"
 #include "prp_wizard.h"
@@ -73,6 +74,7 @@ static void launch_wizard(void) {
     g_wiz.disks = enumerate_install_targets();
     prp_wizard_show(&g_wiz);
 }
+static void launch_terminal(void) { prp_term_ui_show((int)g_screen_w, (int)g_screen_h); }
 static void launch_flavors(void) { prp_flavor_show(&g_flavor); }
 static void launch_network(void) {
     prp_net_ui_show((int)g_screen_w, (int)g_screen_h, g_scale_pct, NULL);
@@ -1007,8 +1009,8 @@ int main(int argc, char **argv) {
     logo_paths[li] = NULL;
 
     const prp_ui_item_t buttons[] = {
-        {"Terminal", "Open a command shell on the device", LV_SYMBOL_KEYBOARD,
-         "setsid cttyhack /bin/sh </dev/tty1 >/dev/tty1 2>&1 &"},
+        {.label = "Terminal", .desc = "Open a command shell on the device",
+         .icon = LV_SYMBOL_KEYBOARD, .open = launch_terminal},
         {"Remote access", "Connect from a computer over SSH (port 22)", LV_SYMBOL_WIFI,
          "PRP_SSH_ALLOW_BLANK_PASSWORD=1 PRP_SSH_PORT=22 /usr/bin/prp-svc-ssh >/tmp/prp-ssh.log 2>&1; /sbin/busybox sleep 1; if /sbin/busybox pidof dropbear >/dev/null 2>&1; then echo ssh_up port=22; else echo ssh_down; /sbin/busybox head -n 20 /tmp/prp-ssh.log; fi"},
         {"Mount system", "Mount the Peacock partitions", LV_SYMBOL_DRIVE, k_cmd_mount_subparts},
