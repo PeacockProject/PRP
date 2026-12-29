@@ -1,0 +1,35 @@
+#!/bin/sh
+# "Remote access" in the recovery menu: make sure SSH runs and say how to connect.
+
+BB=/sbin/busybox
+PORT="${PRP_SSH_PORT:-22}"
+LOG=/tmp/prp-ssh.log
+
+# Restarting it would cut off anyone who is logged in.
+if ! $BB pidof dropbear >/dev/null 2>&1; then
+  PRP_SSH_ALLOW_BLANK_PASSWORD=1 PRP_SSH_PORT="$PORT" /usr/bin/prp-svc-ssh >"$LOG" 2>&1
+  $BB sleep 1
+fi
+if ! $BB pidof dropbear >/dev/null 2>&1; then
+  echo "Remote access could not start:"
+  $BB head -n 20 "$LOG"
+  exit 1
+fi
+
+opt=""
+[ "$PORT" = 22 ] || opt="-p $PORT "
+echo "Remote access is on. No password is needed."
+echo
+if [ -s /etc/prp/shell-addr ]; then
+  echo "Connect the USB cable, then run this on the computer:"
+  echo
+  echo "  ssh ${opt}root@$($BB cat /etc/prp/shell-addr)"
+  echo
+  echo "It only works over the cable, not over Wi-Fi."
+else
+  echo "Run this on the computer:"
+  echo
+  for a in $($BB ip -4 addr show 2>/dev/null | $BB sed -n 's/.*inet \([0-9.]*\).*/\1/p'); do
+    [ "$a" = 127.0.0.1 ] || echo "  ssh ${opt}root@$a"
+  done
+fi

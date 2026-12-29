@@ -185,7 +185,8 @@ static void start_cmd(const char *cmd) {
         return;
     }
 
-    prp_ui_log_appendf("\n$ %s\n", cmd);
+    // The commands say what they do; showing the shell code only confuses.
+    prp_ui_log_append("\n", 1);
 
     int pfd[2];
     if(pipe(pfd) != 0) {
@@ -1011,9 +1012,9 @@ int main(int argc, char **argv) {
     const prp_ui_item_t buttons[] = {
         {.label = "Terminal", .desc = "Open a command shell on the device",
          .icon = LV_SYMBOL_KEYBOARD, .open = launch_terminal},
-        {"Remote access", "Connect from a computer over SSH (port 22)", LV_SYMBOL_WIFI,
-         "PRP_SSH_ALLOW_BLANK_PASSWORD=1 PRP_SSH_PORT=22 /usr/bin/prp-svc-ssh >/tmp/prp-ssh.log 2>&1; /sbin/busybox sleep 1; if /sbin/busybox pidof dropbear >/dev/null 2>&1; then echo ssh_up port=22; else echo ssh_down; /sbin/busybox head -n 20 /tmp/prp-ssh.log; fi"},
-        {"Mount system", "Mount the Peacock partitions", LV_SYMBOL_DRIVE, k_cmd_mount_subparts},
+        {"Remote access", "Connect from a computer over SSH", LV_SYMBOL_WIFI,
+         "/usr/bin/prp-remote-access", NULL},
+        {"Mount system", "Mount the Peacock partitions", LV_SYMBOL_DRIVE, k_cmd_mount_subparts, NULL},
     };
     const prp_ui_item_t power_items[] = {
         {"Reboot", NULL, NULL, k_cmd_reboot},
@@ -1210,7 +1211,9 @@ int main(int argc, char **argv) {
                     g_job.fd = -1;
                     g_job.running = false;
                     if(wr > 0) {
-                        if(WIFEXITED(st)) prp_ui_log_appendf("[exit] code=%d\n", WEXITSTATUS(st));
+                        if(WIFEXITED(st)) {
+                            if(WEXITSTATUS(st) != 0) prp_ui_log_appendf("[failed] code=%d\n", WEXITSTATUS(st));
+                        }
                         else if(WIFSIGNALED(st)) prp_ui_log_appendf("[exit] signal=%d\n", WTERMSIG(st));
                         else prp_ui_log_appendf("[exit] done\n");
                     } else {
