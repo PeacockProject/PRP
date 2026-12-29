@@ -93,6 +93,9 @@ USB_TEST_MODE="@PRP_USB_NET_MODE@"
 # "<sysfs path>=<value>" that forces USB device mode. Used when no computer has
 # connected 10 s after the gadget came up. Empty = never force.
 USB_DEVICE_MODE_FALLBACK="@PRP_USB_DEVICE_MODE_FALLBACK@"
+# 1 = start the GUI on a DRM-only display. Off by default: a new display driver can
+# hang the kernel, and prp-display starts the same GUI by hand.
+ENABLE_DRM_GUI="@PRP_ENABLE_DRM_GUI@"
 START_ADBD=0
 START_TELNET=1
 START_TCPSVD_FALLBACK=1
@@ -1411,6 +1414,16 @@ EOF
 start_adbd_usb
 debug_snapshot "after-usb"
 pmsg_mark "stage=after-usb"
+
+# After USB on purpose, so a display problem cannot cost the way in.
+start_drm_gui() {
+  [ "$ENABLE_DRM_GUI" = "1" ] && [ "$DEBUG_BOOT" != "1" ] || return 0
+  [ "$PRP_RUNTIME_READY" = "1" ] && [ "$GUI_ACTIVE" = "0" ] || return 0
+  /bin/sh /usr/bin/prp-display >/tmp/prp-gui.log 2>&1 &
+  log "drm gui start queued (see /tmp/prp-gui.log)"
+}
+start_drm_gui
+pmsg_mark "stage=after-drm-gui"
 
 # Subpartition mount + container/loop helpers (is_peacock_container_dev,
 # resolve_userdata_dev, loop_attach_labeled, mount_subparts, …) live ONLY in the

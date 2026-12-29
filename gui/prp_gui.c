@@ -34,6 +34,7 @@ LV_FONT_DECLARE(pk_mono_20);
 
 #include "lvgl/drivers/indev/lv_evdev.h"
 
+#include "prp_drm.h"
 #include "prp_fbdev.h"
 #include "blueprint.h"
 #include "prp_flavor_ui.h"
@@ -590,7 +591,8 @@ static void cfg_apply_env(prp_gui_cfg_t *cfg) {
 }
 
 static void usage(const char *argv0) {
-    fprintf(stderr, "usage: %s [--config PATH] [--fbdev PATH] [--input PATH] [--scale PCT]\n", argv0);
+    fprintf(stderr, "usage: %s [--config PATH] [--fbdev PATH] [--input PATH] [--scale PCT]\n"
+                    "       %s --display-info /dev/dri/card0\n", argv0, argv0);
 #ifdef PRP_BENCH
     fprintf(stderr, "  bench: [--bench] [--bench-frames N] [--bench-scene large|small] [--tiles N]\n");
 #endif
@@ -840,6 +842,8 @@ int main(int argc, char **argv) {
         if(strcmp(argv[i], "--help") == 0) {
             usage(argv[0]);
             return 0;
+        } else if(strcmp(argv[i], "--display-info") == 0 && i + 1 < argc) {
+            return prp_drm_print_info(argv[++i]) ? 0 : 1;
         } else if(strcmp(argv[i], "--config") == 0 && i + 1 < argc) {
             snprintf(cfg.config_path, sizeof(cfg.config_path), "%s", argv[++i]);
             cfg_load_file(&cfg, cfg.config_path);

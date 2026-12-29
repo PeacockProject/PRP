@@ -330,6 +330,10 @@ fi
 write_prp_version "$STAGE_DIR"
 
 stage_early_modules "$STAGE_DIR"
+if [[ -n "${GUI_MODULES:-}" ]]; then
+  mkdir -p "$STAGE_DIR/etc/prp"
+  tr -s ' ' '\n' <<<"$GUI_MODULES" >"$STAGE_DIR/etc/prp/modules.gui"
+fi
 
 OUT_RAMDISK="$OUT_DIR/initramfs.cpio.gz"
 OUT_RAMDISK_LZMA="$OUT_DIR/initramfs.cpio.lzma"

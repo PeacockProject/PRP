@@ -79,6 +79,8 @@ load_config() {
   # devices whose clocks, USB, storage and display drivers are all modules.
   # Relative paths are resolved from the PRP root. Empty = load nothing early.
   EARLY_MODULES_FILE="${EARLY_MODULES_FILE:-}"
+  # Modules prp-display loads before the GUI, such as touch drivers.
+  GUI_MODULES="${GUI_MODULES:-}"
   RAMDISK_PREBUILT="${RAMDISK_PREBUILT:-}"
   RAMDISK_FORMAT="${RAMDISK_FORMAT:-auto}"
   INITRAMFS_ROOTFS="${INITRAMFS_ROOTFS:-initramfs/rootfs}"
@@ -280,6 +282,7 @@ substitute_prp_init() {
     -e "s#@PRP_USB_UDC_NAME@#${USB_UDC_NAME}#g" \
     -e "s#@PRP_USB_NET_MODE@#${USB_NET_MODE:-rndis}#g" \
     -e "s#@PRP_USB_DEVICE_MODE_FALLBACK@#${USB_DEVICE_MODE_FALLBACK:-}#g" \
+    -e "s/@PRP_ENABLE_DRM_GUI@/${ENABLE_DRM_GUI:-0}/g" \
     -e "s/@PRP_DO_MOUNT_SUBPARTS@/${DO_MOUNT_SUBPARTS}/g" \
     -e "s/@PRP_SUBPARTS_ASYNC@/${SUBPARTS_ASYNC:-0}/g" \
     -e "s/@PRP_SUBPARTS_DELAY_SECS@/${SUBPARTS_DELAY_SECS:-0}/g" \
