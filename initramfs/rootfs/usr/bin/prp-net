@@ -31,6 +31,7 @@ WIFI_COUNTRY="${PRP_WIFI_COUNTRY:-$(cat /etc/prp/wifi-country 2>/dev/null || tru
 # from the device profile at image build time. The defaults keep the helper
 # useful when the file is absent; no board or driver is named here.
 WIFI_MODULES="${WIFI_MODULES:-}"
+WIFI_START_CMD="${WIFI_START_CMD:-}"
 WIFI_MAC_FILES="${WIFI_MAC_FILES:-}"
 WIFI_MAC_OFFSET="${WIFI_MAC_OFFSET:-0}"
 WIFI_MAC_CMD="${WIFI_MAC_CMD:-}"
@@ -215,6 +216,12 @@ load_wifi_modules() {
 			echo "$ovl/lib/firmware" > /sys/module/firmware_class/parameters/path 2>/dev/null || true
 	fi
 
+	# Some radios need more than modules: a helper that powers the chip and feeds it
+	# firmware. Such a profile names one command that does all of it.
+	if [ -n "$WIFI_START_CMD" ]; then
+		log "starting wifi: $WIFI_START_CMD"
+		$WIFI_START_CMD || { log "wifi start failed"; return 0; }
+	else
 	# The device profile declares the ordered chain (WIFI_MODULES); the module
 	# that boots a remoteproc must come last, after the control/driver modules
 	# are registered. Default to the generic 802.11 stack when the profile has
@@ -223,6 +230,7 @@ load_wifi_modules() {
 	for m in ${WIFI_MODULES:-cfg80211 mac80211}; do
 		modprobe "$m" 2>/dev/null || true
 	done
+	fi
 
 	# If the remoteproc driver was already resident (retry after a failed
 	# probe), modprobe is a no-op and the core stays down; start it explicitly.
@@ -243,7 +251,8 @@ load_wifi_modules() {
 detect_iface() {
 	[ -n "$IFACE" ] && { echo "$IFACE"; return 0; }
 	load_wifi_modules
-	for d in /sys/class/net/*; do
+	# Drivers can also create Wi-Fi Direct or hotspot interfaces; prefer the normal one.
+	for d in /sys/class/net/wlan* /sys/class/net/*; do
 		[ -e "$d" ] || continue
 		n=$(basename "$d")
 		if [ -d "$d/wireless" ] || [ -e "$d/phy80211" ]; then

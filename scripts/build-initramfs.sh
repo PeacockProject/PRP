@@ -53,6 +53,16 @@ if [[ -n "${SMOKE_REBOOT:-}" ]]; then
   chmod +x "$STAGE_DIR/sbin/prp-reboot"
 fi
 
+if [[ -n "${WIFI_MTK_MODULE:-}" ]]; then
+  require_cmd zig
+  mkdir -p "$STAGE_DIR/usr/bin"
+  for tool in super wmt; do
+    zig cc -target "$ZIG_TARGET" -static -Os -s \
+      -o "$STAGE_DIR/usr/bin/prp-$tool" "$PRP_ROOT/initramfs/prp_$tool.c"
+    chmod +x "$STAGE_DIR/usr/bin/prp-$tool"
+  done
+fi
+
 # Bake a build tag into /init so on-device logs can confirm the exact image, and
 # substitute the rest of the @PRP_*@ tokens. The token list is single-sourced in
 # common.sh (substitute_prp_init) so the overlay's recovery re-entry copy matches.

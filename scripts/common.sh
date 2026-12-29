@@ -182,6 +182,15 @@ load_config() {
   # Ordered module chain for this device's Wi-Fi stack. The module that boots a
   # remoteproc must come last. Empty = the generic cfg80211/mac80211 pair only.
   WIFI_MODULES="${WIFI_MODULES:-}"
+  # One command that brings Wi-Fi up by itself, instead of the module chain, for radios
+  # that need a helper. Empty = use WIFI_MODULES.
+  WIFI_START_CMD="${WIFI_START_CMD:-}"
+  # Network driver for prp-wifi-mtk (MediaTek WMT radios). Setting it adds the helpers
+  # to the image and makes prp-wifi-mtk the start command.
+  WIFI_MTK_MODULE="${WIFI_MTK_MODULE:-}"
+  if [[ -n "$WIFI_MTK_MODULE" && -z "$WIFI_START_CMD" ]]; then
+    WIFI_START_CMD="/usr/bin/prp-wifi-mtk"
+  fi
   # Where the per-device WLAN MAC lives, tried in order. Relative paths are
   # resolved under FW_AUX_MNT; absolute paths are used as-is. Empty = leave the
   # driver/DT address alone.
