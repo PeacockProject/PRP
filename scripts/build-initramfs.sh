@@ -324,6 +324,16 @@ if [[ "${USE_ADB:-0}" == "1" ]]; then
   done
 fi
 
+# The runtime brings the feather busybox, which pick_working_busybox prefers but cannot
+# find inside a package sandbox. A busybox built with zig can have crashing applets (awk
+# and netstat on the Galaxy A15), and without an emulator nothing notices here.
+RUNTIME_BB="$STAGE_DIR/usr/bin/busybox"
+if [[ -f "$RUNTIME_BB" && ! -L "$RUNTIME_BB" ]] &&
+  file "$RUNTIME_BB" | grep "statically linked" | grep -q "$(file -b "$BB_PATH" | cut -d, -f2)"; then
+  echo "initramfs: using the runtime's busybox"
+  BB_PATH="$RUNTIME_BB"
+fi
+
 # Ensure shebang interpreter for /init is executable and not overwritten.
 cp -a "$BB_PATH" "$STAGE_DIR/sbin/busybox"
 chmod +x "$STAGE_DIR/sbin/busybox"
