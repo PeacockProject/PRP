@@ -96,6 +96,8 @@ USB_DEVICE_MODE_FALLBACK="@PRP_USB_DEVICE_MODE_FALLBACK@"
 # 1 = start the GUI on a DRM-only display. Off by default: a new display driver can
 # hang the kernel, and prp-display starts the same GUI by hand.
 ENABLE_DRM_GUI="@PRP_ENABLE_DRM_GUI@"
+# Where SMOKE_ONLY restarts to, for example "download". Empty = plain restart.
+SMOKE_REBOOT="@PRP_SMOKE_REBOOT@"
 START_ADBD=0
 START_TELNET=1
 START_TCPSVD_FALLBACK=1
@@ -581,6 +583,9 @@ if [ "$SMOKE_ONLY" = "1" ]; then
   echo "PRP-SMOKE: forcing reboot in 2s" > /dev/console 2>/dev/null || true
   vibrate_once || true
   $BB sleep 2
+  if [ -n "$SMOKE_REBOOT" ] && [ -x /sbin/prp-reboot ]; then
+    /sbin/prp-reboot "$SMOKE_REBOOT" || true
+  fi
   echo b > /proc/sysrq-trigger 2>/dev/null || $BB reboot -f || true
   while true; do $BB sleep 1; done
 fi

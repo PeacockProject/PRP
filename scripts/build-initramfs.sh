@@ -45,6 +45,14 @@ if [[ "$TARGET_ARCH" == "aarch64" ]]; then
   chmod +x "$STAGE_DIR/init"
 fi
 
+if [[ -n "${SMOKE_REBOOT:-}" ]]; then
+  require_cmd zig
+  mkdir -p "$STAGE_DIR/sbin"
+  zig cc -target "$ZIG_TARGET" -static -Os -s \
+    -o "$STAGE_DIR/sbin/prp-reboot" "$PRP_ROOT/initramfs/prp_reboot.c"
+  chmod +x "$STAGE_DIR/sbin/prp-reboot"
+fi
+
 # Bake a build tag into /init so on-device logs can confirm the exact image, and
 # substitute the rest of the @PRP_*@ tokens. The token list is single-sourced in
 # common.sh (substitute_prp_init) so the overlay's recovery re-entry copy matches.
