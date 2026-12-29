@@ -1316,6 +1316,9 @@ EOF
     else
       log "net if=none"
     fi
+    # These shells have no password. A profile can keep them on the USB address.
+    shell_addr="0.0.0.0"
+    [ ! -s /etc/prp/shell-addr ] || shell_addr="$($BB cat /etc/prp/shell-addr)"
     # Remote shell (telnet + raw tcpsvd) is an UNAUTHENTICATED root shell over
     # TCP — a DEBUG-ONLY facility. Gate it on DEBUG_BOOT so a release recovery
     # image never ships it (DEBUG_BOOT can still be flipped on at runtime via the
@@ -1348,7 +1351,7 @@ EOF
       # Run a permanent supervised listener to survive one-shot/session-exit behavior.
       (
         while true; do
-          $BB telnetd -F -l "$telsh" -p "$SHELL_PORT" >/tmp/telnetd.log 2>&1 || true
+          $BB telnetd -F -l "$telsh" -b "$shell_addr:$SHELL_PORT" >/tmp/telnetd.log 2>&1 || true
           $BB sleep 1
         done
       ) >/tmp/telnetd-supervisor.log 2>&1 &
@@ -1363,7 +1366,7 @@ EOF
         [ -n "$terr" ] || terr="unknown"
         log "shell telnet failed: $terr"
         if [ "$START_TCPSVD_FALLBACK" = "1" ]; then
-          $BB tcpsvd -vE 0.0.0.0 "$SHELL_PORT" /bin/sh >/tmp/tcpsvd.log 2>&1 &
+          $BB tcpsvd -vE "$shell_addr" "$SHELL_PORT" /bin/sh >/tmp/tcpsvd.log 2>&1 &
           $BB sleep 1
           if $BB pidof tcpsvd >/dev/null 2>&1 || $BB grep -qi ":$shell_hex .* 0A " /proc/net/tcp /proc/net/tcp6 2>/dev/null; then
             shell_listen="1"
@@ -1398,7 +1401,7 @@ EOF
       $BB chmod 0755 "$rawsh" >/dev/null 2>&1 || true
     fi
     $BB killall tcpsvd >/dev/null 2>&1 || true
-    $BB tcpsvd -vE 0.0.0.0 "$RAW_SHELL_PORT" "$rawsh" >/tmp/tcpsvd-raw.log 2>&1 &
+    $BB tcpsvd -vE "$shell_addr" "$RAW_SHELL_PORT" "$rawsh" >/tmp/tcpsvd-raw.log 2>&1 &
     $BB sleep 1
     raw_hex="$($BB printf '%04X' "$RAW_SHELL_PORT")"
     if $BB pidof tcpsvd >/dev/null 2>&1 || $BB grep -qi ":$raw_hex .* 0A " /proc/net/tcp /proc/net/tcp6 2>/dev/null; then

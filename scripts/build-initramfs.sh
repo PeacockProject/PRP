@@ -363,6 +363,13 @@ if [[ -n "${GUI_MODULES:-}" ]]; then
   tr -s ' ' '\n' <<<"$GUI_MODULES" >"$STAGE_DIR/etc/prp/modules.gui"
 fi
 
+if [[ "${SHELLS_USB_ONLY:-0}" == "1" ]]; then
+  mkdir -p "$STAGE_DIR/etc/prp"
+  # The address init gives the USB interface.
+  sed -n 's#^RNDIS_ADDR="\(.*\)/.*"$#\1#p' "$INIT_SCRIPT" >"$STAGE_DIR/etc/prp/shell-addr"
+  [[ -s "$STAGE_DIR/etc/prp/shell-addr" ]] || die "no USB address found in init"
+fi
+
 OUT_RAMDISK="$OUT_DIR/initramfs.cpio.gz"
 OUT_RAMDISK_LZMA="$OUT_DIR/initramfs.cpio.lzma"
 (

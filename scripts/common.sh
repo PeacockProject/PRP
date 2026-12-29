@@ -191,6 +191,9 @@ load_config() {
   if [[ -n "$WIFI_MTK_MODULE" && -z "$WIFI_START_CMD" ]]; then
     WIFI_START_CMD="/usr/bin/prp-wifi-mtk"
   fi
+  # 1 = shells without a password are only reachable over the USB cable. Off by
+  # default, so remote access over Wi-Fi keeps working on existing devices.
+  SHELLS_USB_ONLY="${SHELLS_USB_ONLY:-0}"
   # Where the per-device WLAN MAC lives, tried in order. Relative paths are
   # resolved under FW_AUX_MNT; absolute paths are used as-is. Empty = leave the
   # driver/DT address alone.

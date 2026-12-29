@@ -122,7 +122,14 @@ else
 fi
 
 killall dropbear >/dev/null 2>&1 || true
-args="-p $PORT -r $HOSTKEY"
+# Without a password, some profiles only allow logins over the USB cable. The address
+# may not exist yet when this starts, hence ip_nonlocal_bind.
+LISTEN="$PORT"
+if [ "$ALLOW_BLANK" = "1" ] && [ -s /etc/prp/shell-addr ]; then
+  LISTEN="$(cat /etc/prp/shell-addr):$PORT"
+  prp_set_sysctl net.ipv4.ip_nonlocal_bind 1 || prp_ssh_log "sysctl ip_nonlocal_bind failed"
+fi
+args="-p $LISTEN -r $HOSTKEY"
 if [ "$ALLOW_BLANK" = "1" ]; then
   # Allow password auth, and allow empty passwords (Dropbear -B).
   args="$args -B"
