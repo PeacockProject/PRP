@@ -84,6 +84,13 @@ if [[ -n "${DTB_PATH:-}" && -f "$DTB_PATH" ]]; then
   fi
 fi
 
+if [[ -n "${RECOVERY_DTBO_IMAGE:-}" ]]; then
+  [[ "$HEADER_VERSION" == 1 || "$HEADER_VERSION" == 2 ]] || \
+    die "RECOVERY_DTBO_IMAGE needs boot image header v1 or v2, not v$HEADER_VERSION"
+  [[ -s "$RECOVERY_DTBO_IMAGE" ]] || die "recovery dtbo not found: $RECOVERY_DTBO_IMAGE"
+  args+=(--recovery_dtbo "$RECOVERY_DTBO_IMAGE")
+fi
+
 # Stock ginkgo images ship these; harmless on other targets when unset.
 if [[ -n "${OS_VERSION:-}" ]]; then
   args+=(--os_version "$OS_VERSION")
@@ -136,6 +143,13 @@ echo "bootimg: PRP marker version $PRP_VERSION"
 # Samsung aboot expects this footer on many legacy boot/recovery images.
 if [[ "${APPEND_SEANDROIDENFORCE:-1}" == "1" ]]; then
   printf '%s' 'SEANDROIDENFORCE' >> "$OUT_IMG"
+fi
+
+if [[ -n "${RECOVERY_PARTITION_SIZE:-}" ]]; then
+  _img_size="$(wc -c <"$OUT_IMG" | tr -d '[:space:]')"
+  if (( _img_size > RECOVERY_PARTITION_SIZE )); then
+    die "recovery image is $_img_size bytes, larger than the $RECOVERY_PARTITION_SIZE byte partition"
+  fi
 fi
 
 echo "bootimg: $OUT_IMG"

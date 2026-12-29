@@ -69,6 +69,12 @@ load_config() {
   APPEND_SEANDROIDENFORCE="${APPEND_SEANDROIDENFORCE:-1}"
   KERNEL_IMAGE="${KERNEL_IMAGE:-}"
   DTB_IMAGE="${DTB_IMAGE:-}"
+  # Header v1/v2 recovery images on non-A/B devices carry their own copy of the
+  # device tree overlays. Empty = leave the field out.
+  RECOVERY_DTBO_IMAGE="${RECOVERY_DTBO_IMAGE:-}"
+  # Size of the recovery partition in bytes. build-bootimg.sh refuses to produce
+  # a larger image. Empty = no check.
+  RECOVERY_PARTITION_SIZE="${RECOVERY_PARTITION_SIZE:-}"
   # Ordered list of kernel modules /init must load before anything else, for GKI
   # devices whose clocks, USB, storage and display drivers are all modules.
   # Relative paths are resolved from the PRP root. Empty = load nothing early.
