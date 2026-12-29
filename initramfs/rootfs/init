@@ -88,7 +88,11 @@ BUILD_TAG="@PRP_BUILD_TAG@"
 USB_SERIAL_TAG="@PRP_USB_SERIAL@"
 USB_GADGET_PATH="@PRP_USB_GADGET_PATH@"
 USB_UDC_NAME="@PRP_USB_UDC_NAME@"
-USB_TEST_MODE="rndis"
+# rndis (default) or ncm. macOS has no RNDIS driver but supports NCM natively.
+USB_TEST_MODE="@PRP_USB_NET_MODE@"
+# "<sysfs path>=<value>" that forces USB device mode. Used when no computer has
+# connected 10 s after the gadget came up. Empty = never force.
+USB_DEVICE_MODE_FALLBACK="@PRP_USB_DEVICE_MODE_FALLBACK@"
 START_ADBD=0
 START_TELNET=1
 START_TCPSVD_FALLBACK=1
@@ -987,6 +991,9 @@ set_usb_identity() {
   case "$2" in
     webusb) set -- "$1" 0x1d6b 0x0105 0x0103 0xef 0x02 0x01 ;;
     acm)    set -- "$1" 0x04e8 0x6860 0x0100 0 0 0 ;;
+    # The Linux gadget ID for NCM. The function carries an interface
+    # association, which the device class has to announce.
+    ncm)    set -- "$1" 0x1d6b 0x0103 0x0100 0xef 0x02 0x01 ;;
     *)      set -- "$1" 0x04e8 0x6863 0x0100 0 0 0 ;;
   esac
   printf '%s' "$2" > "$1/idVendor" &&
@@ -1037,6 +1044,12 @@ setup_usb_configfs_gadget() {
       mkdir -p "$gad/functions/acm.usb0" || return 1
       ln -snf "$gad/functions/acm.usb0" "$gad/configs/c.1/acm.usb0" 2>/dev/null || true
       ;;
+    ncm)
+      mkdir -p "$gad/functions/ncm.usb0" || return 1
+      printf '%s' "02:1A:11:00:00:01" > "$gad/functions/ncm.usb0/dev_addr" 2>/dev/null || true
+      printf '%s' "02:1A:11:00:00:02" > "$gad/functions/ncm.usb0/host_addr" 2>/dev/null || true
+      ln -snf "$gad/functions/ncm.usb0" "$gad/configs/c.1/ncm.usb0" 2>/dev/null || true
+      ;;
     rndis|*)
       mkdir -p "$gad/functions/rndis.usb0" || return 1
       printf '%s' "02:1A:11:00:00:01" > "$gad/functions/rndis.usb0/dev_addr" 2>/dev/null || true
@@ -1085,6 +1098,20 @@ setup_usb_configfs_gadget() {
   return 0
 }
 
+# Some boards leave the port role to a Type-C driver that may never pick device
+# mode in recovery. Force it only if no computer has connected by itself.
+usb_device_mode_fallback() {
+  local udc="$1" node="${USB_DEVICE_MODE_FALLBACK%=*}" value="${USB_DEVICE_MODE_FALLBACK##*=}"
+  [ -n "$USB_DEVICE_MODE_FALLBACK" ] || return 0
+  $BB sleep 10
+  [ "$(cat "/sys/class/udc/$udc/state" 2>/dev/null)" != "configured" ] || return 0
+  if sys_write "$node" "$value"; then
+    log "usb: no host yet, forced device mode ($node=$value)"
+  else
+    log "usb: no host yet, could not write $node"
+  fi
+}
+
 start_adbd_usb() {
   local usb_base=""
   local candidate=""
@@ -1100,6 +1127,7 @@ start_adbd_usb() {
   local tries=""
   local rndis_ip=""
   local rndis_mask=""
+  local dhcp_route=""
   local net_list=""
   local shell_listen="0"
   local shell_hex=""
@@ -1130,11 +1158,12 @@ start_adbd_usb() {
   if [ -n "$configfs_udc" ] || [ -z "$usb_base" ]; then
     if [ -n "$configfs_udc" ]; then
       use_configfs="1"
-      mode="rndis"
+      [ "$mode" = "ncm" ] || mode="rndis"
       state="configured"
-      final_funcs="configfs:rndis"
+      final_funcs="configfs:$mode"
       final_enable="1"
       log "usb gadget via configfs udc=$configfs_udc"
+      usb_device_mode_fallback "$configfs_udc" &
     else
       log "android_usb gadget path missing"
       return 0
@@ -1176,7 +1205,9 @@ start_adbd_usb() {
         sys_write "$usb_base/idProduct" "6860" || true
         sys_write "$usb_base/functions" "mtp" || true
         ;;
-      rndis)
+      rndis|ncm)
+        # The legacy android_usb gadget has no NCM.
+        mode="rndis"
         sys_write "$usb_base/idVendor" "04E8" || true
         sys_write "$usb_base/idProduct" "6863" || true
         sys_write "$usb_base/f_rndis/wceis" "1" || true
@@ -1209,7 +1240,7 @@ start_adbd_usb() {
     [ -r "$usb_base/enable" ] && final_enable="$(cat "$usb_base/enable" 2>/dev/null || echo '?')"
   fi
 
-  if [ "$mode" = "rndis" ]; then
+  if [ "$mode" = "rndis" ] || [ "$mode" = "ncm" ]; then
     net_list="$($BB ls /sys/class/net 2>/dev/null | $BB tr '\n' ',' | $BB sed 's/,$//')"
     [ -n "$net_list" ] || net_list="none"
     log "net class=$net_list"
@@ -1248,13 +1279,17 @@ start_adbd_usb() {
       log "net if=$net_if ip=$RNDIS_ADDR"
       if [ "$START_DHCPD" = "1" ]; then
         $BB killall udhcpd >/dev/null 2>&1 || true
+        # The phone has no internet to share. macOS may prefer a new interface that
+        # offers a router and DNS, and lose its own connection.
+        dhcp_route="option router $rndis_ip
+option dns 1.1.1.1 8.8.8.8"
+        [ "$mode" != "ncm" ] || dhcp_route=""
         cat > /tmp/udhcpd.conf <<EOF
 start $RNDIS_DHCP_START
 end $RNDIS_DHCP_END
 interface $net_if
 option subnet $rndis_mask
-option router $rndis_ip
-option dns 1.1.1.1 8.8.8.8
+$dhcp_route
 option lease 3600
 pidfile /tmp/udhcpd.pid
 lease_file /tmp/udhcpd.leases

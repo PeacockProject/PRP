@@ -278,6 +278,8 @@ substitute_prp_init() {
     -e "s/@PRP_USB_SERIAL@/${USB_SERIAL}/g" \
     -e "s#@PRP_USB_GADGET_PATH@#${USB_GADGET_PATH}#g" \
     -e "s#@PRP_USB_UDC_NAME@#${USB_UDC_NAME}#g" \
+    -e "s#@PRP_USB_NET_MODE@#${USB_NET_MODE:-rndis}#g" \
+    -e "s#@PRP_USB_DEVICE_MODE_FALLBACK@#${USB_DEVICE_MODE_FALLBACK:-}#g" \
     -e "s/@PRP_DO_MOUNT_SUBPARTS@/${DO_MOUNT_SUBPARTS}/g" \
     -e "s/@PRP_SUBPARTS_ASYNC@/${SUBPARTS_ASYNC:-0}/g" \
     -e "s/@PRP_SUBPARTS_DELAY_SECS@/${SUBPARTS_DELAY_SECS:-0}/g" \
