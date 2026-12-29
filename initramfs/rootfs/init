@@ -491,6 +491,40 @@ silence_text_consoles() {
   done
 }
 
+# GKI vendor kernels build nearly every driver as a module, including clocks,
+# pinctrl, USB and storage. Load the list the device profile installed, in order.
+# Fail-soft: one missing module must not cost the recovery session. Each name is
+# logged before it loads, so a hang leaves its culprit in pstore.
+load_early_modules() {
+  local list=/etc/prp/modules.early
+  local krel="" dir="" m="" ok=0 failed=""
+  [ "$PRP_RECOVERY_SESSION" = "1" ] && return 0
+  [ -r "$list" ] || return 0
+  krel="$($BB uname -r)"
+  if [ ! -r "/lib/modules/$krel/modules.dep" ]; then
+    for dir in /usr/lib/modules /mnt/prp_rootfs/usr/lib/modules; do
+      [ -r "$dir/$krel/modules.dep" ] || continue
+      mkdir -p /lib
+      [ -e /lib/modules ] || ln -s "$dir" /lib/modules
+      break
+    done
+  fi
+  if [ ! -r "/lib/modules/$krel/modules.dep" ]; then
+    log "ERROR: no modules for kernel $krel; USB and display will not work"
+    return 0
+  fi
+  while IFS= read -r m; do
+    [ -n "$m" ] || continue
+    pmsg_mark "module=$m"
+    if $BB modprobe "$m" >/dev/null 2>&1; then
+      ok=$((ok + 1))
+    else
+      failed="$failed $m"
+    fi
+  done <"$list"
+  log "early modules: $ok loaded, failed:${failed:- none}"
+}
+
 mkdir -p /proc /sys /dev /run /tmp /etc "$PEACOCK_BOOT_MNT" "$PEACOCK_ROOT_MNT" /mnt/prp_debug
 # In recovery re-entry peacock-init already provides /proc /sys /dev; mounting
 # devtmpfs again would shadow the populated /dev it bound in. devpts is still
@@ -522,6 +556,8 @@ if [ "$DEBUG_BOOT" = "1" ]; then
   ROOTFS_VERBOSE=1
   pmsg_mark "stage=debug-boot-enabled"
 fi
+load_early_modules
+pmsg_mark "stage=early-modules"
 if [ "$PRP_RECOVERY_SESSION" != "1" ] && [ -x /sbin/mdev ]; then
   echo /sbin/mdev > /proc/sys/kernel/hotplug 2>/dev/null || true
   /sbin/mdev -s >/dev/null 2>&1 || true

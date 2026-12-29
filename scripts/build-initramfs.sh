@@ -329,6 +329,8 @@ fi
 # where no feather-assembled rootfs is folded in.
 write_prp_version "$STAGE_DIR"
 
+stage_early_modules "$STAGE_DIR"
+
 OUT_RAMDISK="$OUT_DIR/initramfs.cpio.gz"
 OUT_RAMDISK_LZMA="$OUT_DIR/initramfs.cpio.lzma"
 (

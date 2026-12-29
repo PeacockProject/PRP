@@ -69,6 +69,10 @@ load_config() {
   APPEND_SEANDROIDENFORCE="${APPEND_SEANDROIDENFORCE:-1}"
   KERNEL_IMAGE="${KERNEL_IMAGE:-}"
   DTB_IMAGE="${DTB_IMAGE:-}"
+  # Ordered list of kernel modules /init must load before anything else, for GKI
+  # devices whose clocks, USB, storage and display drivers are all modules.
+  # Relative paths are resolved from the PRP root. Empty = load nothing early.
+  EARLY_MODULES_FILE="${EARLY_MODULES_FILE:-}"
   RAMDISK_PREBUILT="${RAMDISK_PREBUILT:-}"
   RAMDISK_FORMAT="${RAMDISK_FORMAT:-auto}"
   INITRAMFS_ROOTFS="${INITRAMFS_ROOTFS:-initramfs/rootfs}"
@@ -210,6 +214,34 @@ write_prp_version() {
   [[ -n "${PRP_VERSION:-}" ]] || die "write_prp_version: PRP_VERSION not set (run load_config)"
   mkdir -p "$root/etc/prp"
   printf '%s\n' "$PRP_VERSION" >"$root/etc/prp/version"
+}
+
+# Install the profile's early module list as /etc/prp/modules.early, where /init
+# reads it. Without these modules the device has no USB, storage or display, so a
+# ramdisk that cannot load any of them is a build error.
+stage_early_modules() {
+  local root="$1" list="${EARLY_MODULES_FILE:-}" dep="" name="" total=0 missing=""
+  [[ -n "$list" ]] || return 0
+  [[ "$list" == /* ]] || list="$PRP_ROOT/$list"
+  [[ -f "$list" ]] || die "early module list not found: $list"
+  for dep in "$root"/lib/modules/*/modules.dep "$root"/usr/lib/modules/*/modules.dep; do
+    [[ -s "$dep" ]] && break
+  done
+  [[ -s "$dep" ]] || die "early modules requested but the ramdisk has no modules.dep"
+
+  mkdir -p "$root/etc/prp"
+  sed -e 's/#.*//' -e 's/[[:space:]]//g' -e 's/\.ko$//' -e '/^$/d' "$list" \
+    >"$root/etc/prp/modules.early"
+  while IFS= read -r name; do
+    total=$((total + 1))
+    # Module file names may use - or _ for the same module.
+    grep -Eq "(^|/)${name//[-_]/[-_]}\\.ko(\\.[a-z0-9]+)?:" "$dep" || missing="$missing $name"
+  done <"$root/etc/prp/modules.early"
+  [[ "$total" -gt 0 ]] || die "early module list is empty: $list"
+  [[ -z "$missing" ]] || echo "initramfs: WARN early modules not in this kernel:$missing" >&2
+  [[ "$(wc -w <<<"$missing" | tr -d '[:space:]')" -lt "$total" ]] || \
+    die "none of the early modules exist in this kernel"
+  echo "initramfs: $total early modules listed"
 }
 
 # Append the MinKernel-readable marker footer to a finished recovery image.
