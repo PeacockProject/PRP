@@ -211,15 +211,15 @@ telnet/raw shell is gated on `DEBUG_BOOT`.
 
 - Start SSH from the PRP GUI (`Start SSH`) or run `/usr/bin/prp-svc-ssh` on
   the device.
-- For file transfer from the host, use `PRP/scripts/prp-scp.sh`:
+- For file transfers, use `scp`, `sftp`, or the PRP wrapper.
 
 ```sh
-PRP/scripts/prp-scp.sh ./local.file /tmp/remote.file
+scp ./local.file root@172.16.42.1:/tmp/remote.file
 PRP/scripts/prp-scp.sh root@172.16.42.1:/tmp/remote.file ./local.file
 ```
 
-The wrapper forces legacy SCP mode (`-O`), which is required when PRP uses
-Dropbear.
+For older PRP images without the SFTP server, pass `-O` to `scp` or append
+`-O` to the wrapper command.
 
 ## A/B devices using the lk2nd split-boot layout
 

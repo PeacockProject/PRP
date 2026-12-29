@@ -260,22 +260,21 @@ else
   echo "overlay: dropbear build failed; continuing without ssh (GUI/tty recovery unaffected)" >&2
 fi
 if [[ "$dropbear_ok" == "1" ]]; then
+  # Dropbear handles SSH, but modern scp requests its external SFTP subsystem.
+  [[ -x "$STAGE_DIR/usr/libexec/sftp-server" ]] || die "missing sftp-server in PRP base"
   ln -snf /usr/bin/dbclient "$STAGE_DIR/usr/bin/ssh"
   chmod +x "$STAGE_DIR/usr/sbin/dropbear" "$STAGE_DIR/usr/sbin/dropbearkey" "$STAGE_DIR/usr/bin/dbclient" "$STAGE_DIR/usr/bin/scp" 2>/dev/null || true
 fi
 
-# Keep framebuffer helpers available even when /usr is bind-mounted from overlay.
-overlay_fb_helpers=(peacock-splash)
+# The installed OS inherits this executable from recovery. Do not silently
+# substitute a vendor copy with stale artwork if the package is missing.
+[[ -x "$STAGE_DIR/usr/bin/peacock-splash" ]] || die "missing peacock-splash in PRP base"
 if [[ "${USE_FB_REFRESHER:-0}" == "1" && "${IS_MSM_FB_REFRESHER:-0}" == "1" ]]; then
-  overlay_fb_helpers+=(msm-fb-refresher)
-fi
-for f in "${overlay_fb_helpers[@]}"; do
-  # peacock-splash comes from its feather package; scavenge only as fallback.
-  if [[ ! -x "$STAGE_DIR/usr/bin/$f" && -x "$VENDOR_RUNTIME/usr/bin/$f" ]]; then
-    cp -a "$VENDOR_RUNTIME/usr/bin/$f" "$STAGE_DIR/usr/bin/$f"
-    chmod +x "$STAGE_DIR/usr/bin/$f"
+  if [[ ! -x "$STAGE_DIR/usr/bin/msm-fb-refresher" && -x "$VENDOR_RUNTIME/usr/bin/msm-fb-refresher" ]]; then
+    cp -a "$VENDOR_RUNTIME/usr/bin/msm-fb-refresher" "$STAGE_DIR/usr/bin/msm-fb-refresher"
+    chmod +x "$STAGE_DIR/usr/bin/msm-fb-refresher"
   fi
-done
+fi
 
 # Full fdisk comes from the feather util-linux package. Scavenge the vendored
 # fdisk stack only if feather didn't place one at /sbin/fdisk.
