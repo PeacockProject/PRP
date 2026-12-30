@@ -3,6 +3,7 @@
 // to the framebuffer's native 16/24/32-bpp layout.
 
 #include "prp_fbdev.h"
+#include "prp_drm.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -17,6 +18,9 @@
 #include <unistd.h>
 
 static prp_fbdev_t g_fb;
+// Set when g_fb is a DRM buffer, which has to be presented after drawing.
+static bool g_is_drm;
+static prp_drm_t g_drm;
 
 #if defined(PRP_BENCH) || defined(PRP_GUI_DIAG)
 #include <time.h>
@@ -251,13 +255,44 @@ static void build_palette(const prp_fbdev_t *fb) {
     g_pal32_ready = true;
 }
 
+static bool init_drm(prp_fbdev_t *fb, const char *path) {
+    if(!prp_drm_open(&g_drm, path)) return false;
+    fb->fd = g_drm.fd;
+    fb->mem = g_drm.mem;
+    fb->mem_len = g_drm.mem_len;
+    fb->width = g_drm.width;
+    fb->height = g_drm.height;
+    fb->line_length = g_drm.line_length;
+    // XRGB8888
+    fb->bpp = 32;
+    fb->roff = 16;
+    fb->goff = 8;
+    fb->boff = 0;
+    fb->rlen = fb->glen = fb->blen = 8;
+    g_is_drm = true;
+    g_fb = *fb;
+    build_palette(&g_fb);
+    return true;
+}
+
 bool prp_fbdev_init(prp_fbdev_t *fb, const char *path) {
     if(!fb || !path) return false;
     memset(fb, 0, sizeof(*fb));
+    g_is_drm = false;
+
+    if(strncmp(path, "/dev/dri/", 9) == 0) return init_drm(fb, path);
 
     int fd = open(path, O_RDWR | O_CLOEXEC);
     if(fd < 0) {
+        const int err = errno;
         perror("prp_fbdev: open");
+        if(err != ENOENT) return false;
+        // No framebuffer device at all: this kernel may only offer DRM/KMS.
+        for(int i = 0; i < 4; i++) {
+            char card[32];
+            snprintf(card, sizeof(card), "/dev/dri/card%d", i);
+            if(access(card, F_OK) == 0 && init_drm(fb, card)) return true;
+        }
         return false;
     }
 
@@ -324,6 +359,13 @@ bool prp_fbdev_init(prp_fbdev_t *fb, const char *path) {
 
 void prp_fbdev_deinit(prp_fbdev_t *fb) {
     if(!fb) return;
+    if(g_is_drm) {
+        prp_drm_close(&g_drm);
+        g_is_drm = false;
+        memset(fb, 0, sizeof(*fb));
+        memset(&g_fb, 0, sizeof(g_fb));
+        return;
+    }
     if(fb->mem && fb->mem_len) {
         munmap(fb->mem, fb->mem_len);
     }
@@ -373,6 +415,10 @@ void prp_fbdev_clear(prp_fbdev_t *fb, uint16_t rgb565) {
             memset(dst, 0, (size_t)px * (size_t)bytespp);
         }
     }
+    if(g_is_drm) {
+        prp_drm_present();
+        return;
+    }
     // Make sure the display sees the new contents promptly.
     (void)msync(fb->mem, fb->mem_len, MS_SYNC);
 }
@@ -397,7 +443,7 @@ static uint8_t *line_reserve(size_t need) {
     return g_line_buf;
 }
 
-static void flush_impl(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map) {
+static void flush_pixels(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map) {
     const prp_fbdev_t *fb = &g_fb;
     /* v9 renders RGB565: reinterpret the draw buffer as native-order 16-bit
      * pixels (lv_color16_t is a bitfield struct with no `.full` in 9.6). */
@@ -557,6 +603,13 @@ static void flush_impl(lv_display_t *disp, const lv_area_t *area, uint8_t *px_ma
 
     // Unsupported format: just mark flush complete.
     lv_display_flush_ready(disp);
+}
+
+static void flush_impl(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map) {
+    // LVGL draws one refresh in several pieces. Present once, after the last.
+    const bool last = lv_display_flush_is_last(disp);
+    flush_pixels(disp, area, px_map);
+    if(g_is_drm && last) prp_drm_present();
 }
 
 void prp_fbdev_flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map) {

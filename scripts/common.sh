@@ -69,6 +69,18 @@ load_config() {
   APPEND_SEANDROIDENFORCE="${APPEND_SEANDROIDENFORCE:-1}"
   KERNEL_IMAGE="${KERNEL_IMAGE:-}"
   DTB_IMAGE="${DTB_IMAGE:-}"
+  # Header v1/v2 recovery images on non-A/B devices carry their own copy of the
+  # device tree overlays. Empty = leave the field out.
+  RECOVERY_DTBO_IMAGE="${RECOVERY_DTBO_IMAGE:-}"
+  # Size of the recovery partition in bytes. build-bootimg.sh refuses to produce
+  # a larger image. Empty = no check.
+  RECOVERY_PARTITION_SIZE="${RECOVERY_PARTITION_SIZE:-}"
+  # Ordered list of kernel modules /init must load before anything else, for GKI
+  # devices whose clocks, USB, storage and display drivers are all modules.
+  # Relative paths are resolved from the PRP root. Empty = load nothing early.
+  EARLY_MODULES_FILE="${EARLY_MODULES_FILE:-}"
+  # Modules prp-display loads before the GUI, such as touch drivers.
+  GUI_MODULES="${GUI_MODULES:-}"
   RAMDISK_PREBUILT="${RAMDISK_PREBUILT:-}"
   RAMDISK_FORMAT="${RAMDISK_FORMAT:-auto}"
   INITRAMFS_ROOTFS="${INITRAMFS_ROOTFS:-initramfs/rootfs}"
@@ -170,6 +182,18 @@ load_config() {
   # Ordered module chain for this device's Wi-Fi stack. The module that boots a
   # remoteproc must come last. Empty = the generic cfg80211/mac80211 pair only.
   WIFI_MODULES="${WIFI_MODULES:-}"
+  # One command that brings Wi-Fi up by itself, instead of the module chain, for radios
+  # that need a helper. Empty = use WIFI_MODULES.
+  WIFI_START_CMD="${WIFI_START_CMD:-}"
+  # Network driver for prp-wifi-mtk (MediaTek WMT radios). Setting it adds the helpers
+  # to the image and makes prp-wifi-mtk the start command.
+  WIFI_MTK_MODULE="${WIFI_MTK_MODULE:-}"
+  if [[ -n "$WIFI_MTK_MODULE" && -z "$WIFI_START_CMD" ]]; then
+    WIFI_START_CMD="/usr/bin/prp-wifi-mtk"
+  fi
+  # 1 = shells without a password are only reachable over the USB cable. Off by
+  # default, so remote access over Wi-Fi keeps working on existing devices.
+  SHELLS_USB_ONLY="${SHELLS_USB_ONLY:-0}"
   # Where the per-device WLAN MAC lives, tried in order. Relative paths are
   # resolved under FW_AUX_MNT; absolute paths are used as-is. Empty = leave the
   # driver/DT address alone.
@@ -212,6 +236,34 @@ write_prp_version() {
   printf '%s\n' "$PRP_VERSION" >"$root/etc/prp/version"
 }
 
+# Install the profile's early module list as /etc/prp/modules.early, where /init
+# reads it. Without these modules the device has no USB, storage or display, so a
+# ramdisk that cannot load any of them is a build error.
+stage_early_modules() {
+  local root="$1" list="${EARLY_MODULES_FILE:-}" dep="" name="" total=0 missing=""
+  [[ -n "$list" ]] || return 0
+  [[ "$list" == /* ]] || list="$PRP_ROOT/$list"
+  [[ -f "$list" ]] || die "early module list not found: $list"
+  for dep in "$root"/lib/modules/*/modules.dep "$root"/usr/lib/modules/*/modules.dep; do
+    [[ -s "$dep" ]] && break
+  done
+  [[ -s "$dep" ]] || die "early modules requested but the ramdisk has no modules.dep"
+
+  mkdir -p "$root/etc/prp"
+  sed -e 's/#.*//' -e 's/[[:space:]]//g' -e 's/\.ko$//' -e '/^$/d' "$list" \
+    >"$root/etc/prp/modules.early"
+  while IFS= read -r name; do
+    total=$((total + 1))
+    # Module file names may use - or _ for the same module.
+    grep -Eq "(^|/)${name//[-_]/[-_]}\\.ko(\\.[a-z0-9]+)?:" "$dep" || missing="$missing $name"
+  done <"$root/etc/prp/modules.early"
+  [[ "$total" -gt 0 ]] || die "early module list is empty: $list"
+  [[ -z "$missing" ]] || echo "initramfs: WARN early modules not in this kernel:$missing" >&2
+  [[ "$(wc -w <<<"$missing" | tr -d '[:space:]')" -lt "$total" ]] || \
+    die "none of the early modules exist in this kernel"
+  echo "initramfs: $total early modules listed"
+}
+
 # Append the MinKernel-readable marker footer to a finished recovery image.
 # MinKernel computes the end of the Android boot image from its header and
 # reads the marker there, so the footer must start exactly at that offset.
@@ -240,6 +292,10 @@ substitute_prp_init() {
     -e "s/@PRP_USB_SERIAL@/${USB_SERIAL}/g" \
     -e "s#@PRP_USB_GADGET_PATH@#${USB_GADGET_PATH}#g" \
     -e "s#@PRP_USB_UDC_NAME@#${USB_UDC_NAME}#g" \
+    -e "s#@PRP_USB_NET_MODE@#${USB_NET_MODE:-rndis}#g" \
+    -e "s#@PRP_USB_DEVICE_MODE_FALLBACK@#${USB_DEVICE_MODE_FALLBACK:-}#g" \
+    -e "s#@PRP_SMOKE_REBOOT@#${SMOKE_REBOOT:-}#g" \
+    -e "s/@PRP_ENABLE_DRM_GUI@/${ENABLE_DRM_GUI:-0}/g" \
     -e "s/@PRP_DO_MOUNT_SUBPARTS@/${DO_MOUNT_SUBPARTS}/g" \
     -e "s/@PRP_SUBPARTS_ASYNC@/${SUBPARTS_ASYNC:-0}/g" \
     -e "s/@PRP_SUBPARTS_DELAY_SECS@/${SUBPARTS_DELAY_SECS:-0}/g" \

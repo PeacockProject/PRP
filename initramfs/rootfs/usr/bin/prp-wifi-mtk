@@ -1,0 +1,93 @@
+#!/bin/sh
+# Bring up Wi-Fi on MediaTek phones whose radio needs the WMT driver.
+#
+# prp-net runs this when the profile sets WIFI_START_CMD. The firmware and this phone's
+# calibration are copied from Android's own partitions, which are attached read-only and
+# released again, so nothing of the vendor's is shipped with PRP.
+#
+#   WIFI_MTK_MODULE   the network driver, for example wlan_drv_gen4m_6789
+#
+# Everything is logged to /tmp/prp-wifi.log.
+
+set -u
+[ -r /etc/prp/wifi.conf ] && . /etc/prp/wifi.conf
+
+BB=/sbin/busybox
+FW=/lib/firmware
+WORK=/tmp/prp-wifi
+LOG=/tmp/prp-wifi.log
+NVRAM="$WORK/calibration"
+READY="$WORK/ready"
+MODULE="${WIFI_MTK_MODULE:-}"
+
+exec >>"$LOG" 2>&1
+log() { echo "prp-wifi: $*"; echo "prp-wifi: $*" >/dev/kmsg 2>/dev/null || true; }
+die() { log "failed: $*"; exit 1; }
+
+part() {  # GPT name -> device
+	for u in /sys/class/block/*/uevent; do
+		if $BB grep -qx "PARTNAME=$1" "$u" 2>/dev/null; then
+			u="${u%/uevent}"; echo "/dev/${u##*/}"; return 0
+		fi
+	done
+	return 1
+}
+
+copy_firmware() {
+	[ -s "$FW/WMT_SOC.cfg" ] && return 0
+	super="$(part super)" || { log "no super partition"; return 1; }
+	place="$(prp-super "$super" vendor)" || place="$(prp-super "$super" vendor_a)" || return 1
+	loop="$($BB losetup -f)" || { log "no free loop device"; return 1; }
+	$BB losetup -r -o "${place% *}" "$loop" "$super" || { log "cannot open vendor"; return 1; }
+	copied=1
+	if $BB mount -t erofs -o ro "$loop" "$WORK/mnt" || $BB mount -t ext4 -o ro,noload "$loop" "$WORK/mnt"; then
+		$BB mkdir -p "$FW"
+		for f in "$WORK"/mnt/firmware/soc*_hdr.bin "$WORK"/mnt/firmware/WIFI_RAM_CODE_* \
+			"$WORK"/mnt/firmware/wifi.cfg "$WORK"/mnt/firmware/WMT_SOC.cfg; do
+			[ -f "$f" ] && $BB cp "$f" "$FW/"
+		done
+		[ -f "$NVRAM" ] || $BB cp "$WORK/mnt/firmware/WIFI" "$NVRAM.generic"
+		$BB umount "$WORK/mnt"
+		[ -s "$FW/WMT_SOC.cfg" ] && copied=0
+	fi
+	$BB losetup -d "$loop"
+	return $copied
+}
+
+copy_calibration() {
+	[ -s "$NVRAM" ] && return 0
+	if dev="$(part nvdata)" && $BB mount -t ext4 -o ro,noload "$dev" "$WORK/mnt"; then
+		# noload: replaying the journal would write to the partition.
+		$BB cp "$WORK/mnt/APCFG/APRDEB/WIFI" "$NVRAM"
+		$BB umount "$WORK/mnt"
+	fi
+	[ -s "$NVRAM" ] && return 0
+	log "no calibration of this phone found, using the generic one"
+	$BB mv "$NVRAM.generic" "$NVRAM"
+}
+
+[ -n "$MODULE" ] || die "WIFI_MTK_MODULE is not set"
+$BB mkdir -p "$WORK/mnt"
+$BB chmod 0700 "$WORK"
+# The menu can ask for a scan and the status at the same moment: one at a time.
+exec 9>"$WORK/lock"
+$BB flock 9
+copy_firmware || die "no firmware"
+copy_calibration || die "no calibration"
+
+modprobe wmt_drv || die "wmt_drv did not load"
+if ! $BB pidof prp-wmt >/dev/null 2>&1; then
+	$BB rm -f "$READY"
+	$BB setsid prp-wmt serve "$FW" "$READY" </dev/null 9>&- &
+	i=0
+	while [ ! -e "$READY" ]; do
+		i=$((i + 1))
+		[ "$i" -le 20 ] || die "the radio did not start"
+		$BB sleep 1
+	done
+fi
+modprobe wmt_chrdev_wifi || die "wmt_chrdev_wifi did not load"
+modprobe "$MODULE" || die "$MODULE did not load"
+prp-wmt calibration "$NVRAM" || die "calibration refused"
+prp-wmt on || die "Wi-Fi did not switch on"
+log "on"

@@ -68,5 +68,33 @@ expect_eq "hidden duplicate SSIDs are collapsed" "1" \
 expect_eq "open and secured security tokens are distinct" "1" \
 	"$(printf '%s\n' "$out" | grep -c "${TAB}open${TAB}guest$")"
 
+# Shells kept on the USB cable: the guard has to be in place before Wi-Fi comes up.
+cat > "$STUB/ip" <<'EOF'
+#!/bin/sh
+echo "$*" >>"$IP_LOG"
+case "$*" in
+	"rule show") [ -e "$IP_LOG.rule" ] && echo "5:	from all to 172.16.42.1 iif testwlan0 lookup main prohibit"; exit 0 ;;
+	"rule add pref 5 "*)
+		case "$*" in *" type prohibit") ;; *) echo "ip: invalid argument 'prohibit' to 'ip'" >&2; exit 1 ;; esac
+		[ -z "${IP_RULES_BROKEN:-}" ] || exit 1; : >"$IP_LOG.rule" ;;
+esac
+exit 0
+EOF
+echo 172.16.42.1 >"$TMP/shell-addr"
+run_guarded() {
+	PATH="$STUB:$PATH" WPA_SCAN_FIXTURE="$FIXTURE" IP_LOG="$TMP/ip.log" \
+		PRP_SHELL_ADDR_FILE="$TMP/shell-addr" PRP_NET_IFACE=testwlan0 \
+		PRP_NET_SCAN_OUT="$SCAN_OUT" sh "$BIN" scan 2>/dev/null
+}
+run_guarded >/dev/null
+expect_eq "shell guard comes before the interface goes up" \
+	"rule add pref 5 iif testwlan0 to 172.16.42.1 type prohibit" \
+	"$(grep -e '^rule add pref 5' -e '^link set testwlan0 up' "$TMP/ip.log" | head -n 1)"
+expect_eq "interface still goes up" "1" "$(grep -c '^link set testwlan0 up' "$TMP/ip.log")"
+rm -f "$TMP/ip.log" "$TMP/ip.log.rule"
+out=$(IP_RULES_BROKEN=1; export IP_RULES_BROKEN; run_guarded || true)
+expect_eq "no Wi-Fi when the shells cannot be kept off it" "0" \
+	"$(grep -c '^link set testwlan0 up' "$TMP/ip.log")"
+
 printf '\nprp-net tests: %d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

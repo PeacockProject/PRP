@@ -88,7 +88,16 @@ BUILD_TAG="@PRP_BUILD_TAG@"
 USB_SERIAL_TAG="@PRP_USB_SERIAL@"
 USB_GADGET_PATH="@PRP_USB_GADGET_PATH@"
 USB_UDC_NAME="@PRP_USB_UDC_NAME@"
-USB_TEST_MODE="rndis"
+# rndis (default) or ncm. macOS has no RNDIS driver but supports NCM natively.
+USB_TEST_MODE="@PRP_USB_NET_MODE@"
+# "<sysfs path>=<value>" that forces USB device mode. Used when no computer has
+# connected 10 s after the gadget came up. Empty = never force.
+USB_DEVICE_MODE_FALLBACK="@PRP_USB_DEVICE_MODE_FALLBACK@"
+# 1 = start the GUI on a DRM-only display. Off by default: a new display driver can
+# hang the kernel, and prp-display starts the same GUI by hand.
+ENABLE_DRM_GUI="@PRP_ENABLE_DRM_GUI@"
+# Where SMOKE_ONLY restarts to, for example "download". Empty = plain restart.
+SMOKE_REBOOT="@PRP_SMOKE_REBOOT@"
 START_ADBD=0
 START_TELNET=1
 START_TCPSVD_FALLBACK=1
@@ -491,6 +500,40 @@ silence_text_consoles() {
   done
 }
 
+# GKI vendor kernels build nearly every driver as a module, including clocks,
+# pinctrl, USB and storage. Load the list the device profile installed, in order.
+# Fail-soft: one missing module must not cost the recovery session. Each name is
+# logged before it loads, so a hang leaves its culprit in pstore.
+load_early_modules() {
+  local list=/etc/prp/modules.early
+  local krel="" dir="" m="" ok=0 failed=""
+  [ "$PRP_RECOVERY_SESSION" = "1" ] && return 0
+  [ -r "$list" ] || return 0
+  krel="$($BB uname -r)"
+  if [ ! -r "/lib/modules/$krel/modules.dep" ]; then
+    for dir in /usr/lib/modules /mnt/prp_rootfs/usr/lib/modules; do
+      [ -r "$dir/$krel/modules.dep" ] || continue
+      mkdir -p /lib
+      [ -e /lib/modules ] || ln -s "$dir" /lib/modules
+      break
+    done
+  fi
+  if [ ! -r "/lib/modules/$krel/modules.dep" ]; then
+    log "ERROR: no modules for kernel $krel; USB and display will not work"
+    return 0
+  fi
+  while IFS= read -r m; do
+    [ -n "$m" ] || continue
+    pmsg_mark "module=$m"
+    if $BB modprobe "$m" >/dev/null 2>&1; then
+      ok=$((ok + 1))
+    else
+      failed="$failed $m"
+    fi
+  done <"$list"
+  log "early modules: $ok loaded, failed:${failed:- none}"
+}
+
 mkdir -p /proc /sys /dev /run /tmp /etc "$PEACOCK_BOOT_MNT" "$PEACOCK_ROOT_MNT" /mnt/prp_debug
 # In recovery re-entry peacock-init already provides /proc /sys /dev; mounting
 # devtmpfs again would shadow the populated /dev it bound in. devpts is still
@@ -522,6 +565,8 @@ if [ "$DEBUG_BOOT" = "1" ]; then
   ROOTFS_VERBOSE=1
   pmsg_mark "stage=debug-boot-enabled"
 fi
+load_early_modules
+pmsg_mark "stage=early-modules"
 if [ "$PRP_RECOVERY_SESSION" != "1" ] && [ -x /sbin/mdev ]; then
   echo /sbin/mdev > /proc/sys/kernel/hotplug 2>/dev/null || true
   /sbin/mdev -s >/dev/null 2>&1 || true
@@ -538,6 +583,9 @@ if [ "$SMOKE_ONLY" = "1" ]; then
   echo "PRP-SMOKE: forcing reboot in 2s" > /dev/console 2>/dev/null || true
   vibrate_once || true
   $BB sleep 2
+  if [ -n "$SMOKE_REBOOT" ] && [ -x /sbin/prp-reboot ]; then
+    /sbin/prp-reboot "$SMOKE_REBOOT" || true
+  fi
   echo b > /proc/sysrq-trigger 2>/dev/null || $BB reboot -f || true
   while true; do $BB sleep 1; done
 fi
@@ -951,6 +999,9 @@ set_usb_identity() {
   case "$2" in
     webusb) set -- "$1" 0x1d6b 0x0105 0x0103 0xef 0x02 0x01 ;;
     acm)    set -- "$1" 0x04e8 0x6860 0x0100 0 0 0 ;;
+    # The Linux gadget ID for NCM. The function carries an interface
+    # association, which the device class has to announce.
+    ncm)    set -- "$1" 0x1d6b 0x0103 0x0100 0xef 0x02 0x01 ;;
     *)      set -- "$1" 0x04e8 0x6863 0x0100 0 0 0 ;;
   esac
   printf '%s' "$2" > "$1/idVendor" &&
@@ -1001,6 +1052,12 @@ setup_usb_configfs_gadget() {
       mkdir -p "$gad/functions/acm.usb0" || return 1
       ln -snf "$gad/functions/acm.usb0" "$gad/configs/c.1/acm.usb0" 2>/dev/null || true
       ;;
+    ncm)
+      mkdir -p "$gad/functions/ncm.usb0" || return 1
+      printf '%s' "02:1A:11:00:00:01" > "$gad/functions/ncm.usb0/dev_addr" 2>/dev/null || true
+      printf '%s' "02:1A:11:00:00:02" > "$gad/functions/ncm.usb0/host_addr" 2>/dev/null || true
+      ln -snf "$gad/functions/ncm.usb0" "$gad/configs/c.1/ncm.usb0" 2>/dev/null || true
+      ;;
     rndis|*)
       mkdir -p "$gad/functions/rndis.usb0" || return 1
       printf '%s' "02:1A:11:00:00:01" > "$gad/functions/rndis.usb0/dev_addr" 2>/dev/null || true
@@ -1049,6 +1106,20 @@ setup_usb_configfs_gadget() {
   return 0
 }
 
+# Some boards leave the port role to a Type-C driver that may never pick device
+# mode in recovery. Force it only if no computer has connected by itself.
+usb_device_mode_fallback() {
+  local udc="$1" node="${USB_DEVICE_MODE_FALLBACK%=*}" value="${USB_DEVICE_MODE_FALLBACK##*=}"
+  [ -n "$USB_DEVICE_MODE_FALLBACK" ] || return 0
+  $BB sleep 10
+  [ "$(cat "/sys/class/udc/$udc/state" 2>/dev/null)" != "configured" ] || return 0
+  if sys_write "$node" "$value"; then
+    log "usb: no host yet, forced device mode ($node=$value)"
+  else
+    log "usb: no host yet, could not write $node"
+  fi
+}
+
 start_adbd_usb() {
   local usb_base=""
   local candidate=""
@@ -1064,6 +1135,7 @@ start_adbd_usb() {
   local tries=""
   local rndis_ip=""
   local rndis_mask=""
+  local dhcp_route=""
   local net_list=""
   local shell_listen="0"
   local shell_hex=""
@@ -1094,11 +1166,12 @@ start_adbd_usb() {
   if [ -n "$configfs_udc" ] || [ -z "$usb_base" ]; then
     if [ -n "$configfs_udc" ]; then
       use_configfs="1"
-      mode="rndis"
+      [ "$mode" = "ncm" ] || mode="rndis"
       state="configured"
-      final_funcs="configfs:rndis"
+      final_funcs="configfs:$mode"
       final_enable="1"
       log "usb gadget via configfs udc=$configfs_udc"
+      usb_device_mode_fallback "$configfs_udc" &
     else
       log "android_usb gadget path missing"
       return 0
@@ -1140,7 +1213,9 @@ start_adbd_usb() {
         sys_write "$usb_base/idProduct" "6860" || true
         sys_write "$usb_base/functions" "mtp" || true
         ;;
-      rndis)
+      rndis|ncm)
+        # The legacy android_usb gadget has no NCM.
+        mode="rndis"
         sys_write "$usb_base/idVendor" "04E8" || true
         sys_write "$usb_base/idProduct" "6863" || true
         sys_write "$usb_base/f_rndis/wceis" "1" || true
@@ -1173,7 +1248,7 @@ start_adbd_usb() {
     [ -r "$usb_base/enable" ] && final_enable="$(cat "$usb_base/enable" 2>/dev/null || echo '?')"
   fi
 
-  if [ "$mode" = "rndis" ]; then
+  if [ "$mode" = "rndis" ] || [ "$mode" = "ncm" ]; then
     net_list="$($BB ls /sys/class/net 2>/dev/null | $BB tr '\n' ',' | $BB sed 's/,$//')"
     [ -n "$net_list" ] || net_list="none"
     log "net class=$net_list"
@@ -1212,13 +1287,17 @@ start_adbd_usb() {
       log "net if=$net_if ip=$RNDIS_ADDR"
       if [ "$START_DHCPD" = "1" ]; then
         $BB killall udhcpd >/dev/null 2>&1 || true
+        # The phone has no internet to share. macOS may prefer a new interface that
+        # offers a router and DNS, and lose its own connection.
+        dhcp_route="option router $rndis_ip
+option dns 1.1.1.1 8.8.8.8"
+        [ "$mode" != "ncm" ] || dhcp_route=""
         cat > /tmp/udhcpd.conf <<EOF
 start $RNDIS_DHCP_START
 end $RNDIS_DHCP_END
 interface $net_if
 option subnet $rndis_mask
-option router $rndis_ip
-option dns 1.1.1.1 8.8.8.8
+$dhcp_route
 option lease 3600
 pidfile /tmp/udhcpd.pid
 lease_file /tmp/udhcpd.leases
@@ -1237,6 +1316,9 @@ EOF
     else
       log "net if=none"
     fi
+    # These shells have no password. A profile can keep them on the USB address.
+    shell_addr="0.0.0.0"
+    [ ! -s /etc/prp/shell-addr ] || shell_addr="$($BB cat /etc/prp/shell-addr)"
     # Remote shell (telnet + raw tcpsvd) is an UNAUTHENTICATED root shell over
     # TCP — a DEBUG-ONLY facility. Gate it on DEBUG_BOOT so a release recovery
     # image never ships it (DEBUG_BOOT can still be flipped on at runtime via the
@@ -1269,7 +1351,7 @@ EOF
       # Run a permanent supervised listener to survive one-shot/session-exit behavior.
       (
         while true; do
-          $BB telnetd -F -l "$telsh" -p "$SHELL_PORT" >/tmp/telnetd.log 2>&1 || true
+          $BB telnetd -F -l "$telsh" -b "$shell_addr:$SHELL_PORT" >/tmp/telnetd.log 2>&1 || true
           $BB sleep 1
         done
       ) >/tmp/telnetd-supervisor.log 2>&1 &
@@ -1284,7 +1366,7 @@ EOF
         [ -n "$terr" ] || terr="unknown"
         log "shell telnet failed: $terr"
         if [ "$START_TCPSVD_FALLBACK" = "1" ]; then
-          $BB tcpsvd -vE 0.0.0.0 "$SHELL_PORT" /bin/sh >/tmp/tcpsvd.log 2>&1 &
+          $BB tcpsvd -vE "$shell_addr" "$SHELL_PORT" /bin/sh >/tmp/tcpsvd.log 2>&1 &
           $BB sleep 1
           if $BB pidof tcpsvd >/dev/null 2>&1 || $BB grep -qi ":$shell_hex .* 0A " /proc/net/tcp /proc/net/tcp6 2>/dev/null; then
             shell_listen="1"
@@ -1319,7 +1401,7 @@ EOF
       $BB chmod 0755 "$rawsh" >/dev/null 2>&1 || true
     fi
     $BB killall tcpsvd >/dev/null 2>&1 || true
-    $BB tcpsvd -vE 0.0.0.0 "$RAW_SHELL_PORT" "$rawsh" >/tmp/tcpsvd-raw.log 2>&1 &
+    $BB tcpsvd -vE "$shell_addr" "$RAW_SHELL_PORT" "$rawsh" >/tmp/tcpsvd-raw.log 2>&1 &
     $BB sleep 1
     raw_hex="$($BB printf '%04X' "$RAW_SHELL_PORT")"
     if $BB pidof tcpsvd >/dev/null 2>&1 || $BB grep -qi ":$raw_hex .* 0A " /proc/net/tcp /proc/net/tcp6 2>/dev/null; then
@@ -1340,6 +1422,16 @@ EOF
 start_adbd_usb
 debug_snapshot "after-usb"
 pmsg_mark "stage=after-usb"
+
+# After USB on purpose, so a display problem cannot cost the way in.
+start_drm_gui() {
+  [ "$ENABLE_DRM_GUI" = "1" ] && [ "$DEBUG_BOOT" != "1" ] || return 0
+  [ "$PRP_RUNTIME_READY" = "1" ] && [ "$GUI_ACTIVE" = "0" ] || return 0
+  /bin/sh /usr/bin/prp-display >/tmp/prp-gui.log 2>&1 &
+  log "drm gui start queued (see /tmp/prp-gui.log)"
+}
+start_drm_gui
+pmsg_mark "stage=after-drm-gui"
 
 # Subpartition mount + container/loop helpers (is_peacock_container_dev,
 # resolve_userdata_dev, loop_attach_labeled, mount_subparts, …) live ONLY in the

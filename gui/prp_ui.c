@@ -198,8 +198,9 @@ static void tile_changed_cb(lv_event_t *e) {
 }
 
 static void ui_btn_cb(lv_event_t *e) {
-    const char *cmd = (const char *)lv_event_get_user_data(e);
-    if(cmd && g_cfg.run_cmd) g_cfg.run_cmd(cmd);
+    const prp_ui_item_t *it = (const prp_ui_item_t *)lv_event_get_user_data(e);
+    if(it->open) { it->open(); return; }
+    if(it->cmd && g_cfg.run_cmd) g_cfg.run_cmd(it->cmd);
     // After running an action, slide to the output page so the user sees what happened.
     if(g_tileview && g_tile_log) lv_obj_set_tile(g_tileview, g_tile_log, LV_ANIM_ON);
 }
@@ -606,7 +607,7 @@ void prp_ui_build(const prp_ui_cfg_t *cfg) {
     for(int i = 0; i < btn_count; i++) {
         const prp_ui_item_t *it = &g_cfg.buttons[i];
         make_action_row(list, gap, it->icon, it->label, it->desc,
-                        &pk_serif_30, font_hint, ui_btn_cb, (void *)it->cmd);
+                        &pk_serif_30, font_hint, ui_btn_cb, (void *)it);
     }
 
     /* page indicator dots (swipe affordance), persistent over both pages */

@@ -34,9 +34,11 @@ LV_FONT_DECLARE(pk_mono_20);
 
 #include "lvgl/drivers/indev/lv_evdev.h"
 
+#include "prp_drm.h"
 #include "prp_fbdev.h"
 #include "blueprint.h"
 #include "prp_flavor_ui.h"
+#include "prp_term_ui.h"
 #include "prp_logo.h"
 #include "prp_ui.h"
 #include "prp_wizard.h"
@@ -72,6 +74,7 @@ static void launch_wizard(void) {
     g_wiz.disks = enumerate_install_targets();
     prp_wizard_show(&g_wiz);
 }
+static void launch_terminal(void) { prp_term_ui_show((int)g_screen_w, (int)g_screen_h); }
 static void launch_flavors(void) { prp_flavor_show(&g_flavor); }
 static void launch_network(void) {
     prp_net_ui_show((int)g_screen_w, (int)g_screen_h, g_scale_pct, NULL);
@@ -182,7 +185,8 @@ static void start_cmd(const char *cmd) {
         return;
     }
 
-    prp_ui_log_appendf("\n$ %s\n", cmd);
+    // The commands say what they do; showing the shell code only confuses.
+    prp_ui_log_append("\n", 1);
 
     int pfd[2];
     if(pipe(pfd) != 0) {
@@ -590,7 +594,8 @@ static void cfg_apply_env(prp_gui_cfg_t *cfg) {
 }
 
 static void usage(const char *argv0) {
-    fprintf(stderr, "usage: %s [--config PATH] [--fbdev PATH] [--input PATH] [--scale PCT]\n", argv0);
+    fprintf(stderr, "usage: %s [--config PATH] [--fbdev PATH] [--input PATH] [--scale PCT]\n"
+                    "       %s --display-info /dev/dri/card0\n", argv0, argv0);
 #ifdef PRP_BENCH
     fprintf(stderr, "  bench: [--bench] [--bench-frames N] [--bench-scene large|small] [--tiles N]\n");
 #endif
@@ -840,6 +845,8 @@ int main(int argc, char **argv) {
         if(strcmp(argv[i], "--help") == 0) {
             usage(argv[0]);
             return 0;
+        } else if(strcmp(argv[i], "--display-info") == 0 && i + 1 < argc) {
+            return prp_drm_print_info(argv[++i]) ? 0 : 1;
         } else if(strcmp(argv[i], "--config") == 0 && i + 1 < argc) {
             snprintf(cfg.config_path, sizeof(cfg.config_path), "%s", argv[++i]);
             cfg_load_file(&cfg, cfg.config_path);
@@ -1003,11 +1010,11 @@ int main(int argc, char **argv) {
     logo_paths[li] = NULL;
 
     const prp_ui_item_t buttons[] = {
-        {"Terminal", "Open a command shell on the device", LV_SYMBOL_KEYBOARD,
-         "setsid cttyhack /bin/sh </dev/tty1 >/dev/tty1 2>&1 &"},
-        {"Remote access", "Connect from a computer over SSH (port 22)", LV_SYMBOL_WIFI,
-         "PRP_SSH_ALLOW_BLANK_PASSWORD=1 PRP_SSH_PORT=22 /usr/bin/prp-svc-ssh >/tmp/prp-ssh.log 2>&1; /sbin/busybox sleep 1; if /sbin/busybox pidof dropbear >/dev/null 2>&1; then echo ssh_up port=22; else echo ssh_down; /sbin/busybox head -n 20 /tmp/prp-ssh.log; fi"},
-        {"Mount system", "Mount the Peacock partitions", LV_SYMBOL_DRIVE, k_cmd_mount_subparts},
+        {.label = "Terminal", .desc = "Open a command shell on the device",
+         .icon = LV_SYMBOL_KEYBOARD, .open = launch_terminal},
+        {"Remote access", "Connect from a computer over SSH", LV_SYMBOL_WIFI,
+         "/usr/bin/prp-remote-access", NULL},
+        {"Mount system", "Mount the Peacock partitions", LV_SYMBOL_DRIVE, k_cmd_mount_subparts, NULL},
     };
     const prp_ui_item_t power_items[] = {
         {"Reboot", NULL, NULL, k_cmd_reboot},
@@ -1204,7 +1211,9 @@ int main(int argc, char **argv) {
                     g_job.fd = -1;
                     g_job.running = false;
                     if(wr > 0) {
-                        if(WIFEXITED(st)) prp_ui_log_appendf("[exit] code=%d\n", WEXITSTATUS(st));
+                        if(WIFEXITED(st)) {
+                            if(WEXITSTATUS(st) != 0) prp_ui_log_appendf("[failed] code=%d\n", WEXITSTATUS(st));
+                        }
                         else if(WIFSIGNALED(st)) prp_ui_log_appendf("[exit] signal=%d\n", WTERMSIG(st));
                         else prp_ui_log_appendf("[exit] done\n");
                     } else {

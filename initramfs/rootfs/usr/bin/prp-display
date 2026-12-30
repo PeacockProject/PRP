@@ -1,0 +1,38 @@
+#!/bin/sh
+# Start the PRP GUI on a display that only has a DRM device (no /dev/fb0).
+#
+#   prp-display info   list the display and its modes, change nothing
+#   prp-display        load the touch drivers and start the GUI
+#
+# Runs at boot when the profile sets ENABLE_DRM_GUI=1, or by hand over SSH.
+
+card=""
+for c in /dev/dri/card*; do
+	[ -c "$c" ] && { card="$c"; break; }
+done
+if [ -z "$card" ]; then
+	echo "prp-display: no /dev/dri/card* device" >&2
+	exit 1
+fi
+
+[ "${1:-}" = info ] && exec /usr/bin/prp-gui --display-info "$card"
+
+if /sbin/busybox pidof prp-gui >/dev/null 2>&1; then
+	echo "prp-display: the GUI is already running" >&2
+	exit 1
+fi
+
+# These need the display driver and are not worth losing the session over. Phones of
+# one model can carry different touch chips: stop at the first one that answers.
+if [ -r /etc/prp/modules.gui ]; then
+	while IFS= read -r m; do
+		[ -n "$m" ] || continue
+		grep -qi 'touchscreen' /proc/bus/input/devices 2>/dev/null && break
+		modprobe "$m" 2>/dev/null || echo "prp-display: could not load $m" >&2
+	done </etc/prp/modules.gui
+fi
+
+if [ -r /etc/prp-gui.conf ]; then
+	exec /usr/bin/prp-gui --config /etc/prp-gui.conf --fbdev "$card"
+fi
+exec /usr/bin/prp-gui --fbdev "$card"

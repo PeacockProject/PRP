@@ -20,6 +20,7 @@ WPA_CONF=/tmp/prp-wpa.conf
 WPA_CTRL=/var/run/wpa_supplicant
 SCAN_OUT="${PRP_NET_SCAN_OUT:-/tmp/prp-net-scan}"
 STATUS_OUT="${PRP_NET_STATUS_OUT:-/tmp/prp-net-status}"
+SHELL_ADDR_FILE="${PRP_SHELL_ADDR_FILE:-/etc/prp/shell-addr}"
 TAB=$(printf '\t')
 # Regulatory country (ISO-3166 alpha-2). Needed so 5GHz DFS channels are usable
 # — without it the radio associates but can't TX, so DHCP never completes. NOT
@@ -31,6 +32,7 @@ WIFI_COUNTRY="${PRP_WIFI_COUNTRY:-$(cat /etc/prp/wifi-country 2>/dev/null || tru
 # from the device profile at image build time. The defaults keep the helper
 # useful when the file is absent; no board or driver is named here.
 WIFI_MODULES="${WIFI_MODULES:-}"
+WIFI_START_CMD="${WIFI_START_CMD:-}"
 WIFI_MAC_FILES="${WIFI_MAC_FILES:-}"
 WIFI_MAC_OFFSET="${WIFI_MAC_OFFSET:-0}"
 WIFI_MAC_CMD="${WIFI_MAC_CMD:-}"
@@ -215,6 +217,12 @@ load_wifi_modules() {
 			echo "$ovl/lib/firmware" > /sys/module/firmware_class/parameters/path 2>/dev/null || true
 	fi
 
+	# Some radios need more than modules: a helper that powers the chip and feeds it
+	# firmware. Such a profile names one command that does all of it.
+	if [ -n "$WIFI_START_CMD" ]; then
+		log "starting wifi: $WIFI_START_CMD"
+		$WIFI_START_CMD || { log "wifi start failed"; return 0; }
+	else
 	# The device profile declares the ordered chain (WIFI_MODULES); the module
 	# that boots a remoteproc must come last, after the control/driver modules
 	# are registered. Default to the generic 802.11 stack when the profile has
@@ -223,6 +231,7 @@ load_wifi_modules() {
 	for m in ${WIFI_MODULES:-cfg80211 mac80211}; do
 		modprobe "$m" 2>/dev/null || true
 	done
+	fi
 
 	# If the remoteproc driver was already resident (retry after a failed
 	# probe), modprobe is a no-op and the core stays down; start it explicitly.
@@ -243,7 +252,8 @@ load_wifi_modules() {
 detect_iface() {
 	[ -n "$IFACE" ] && { echo "$IFACE"; return 0; }
 	load_wifi_modules
-	for d in /sys/class/net/*; do
+	# Drivers can also create Wi-Fi Direct or hotspot interfaces; prefer the normal one.
+	for d in /sys/class/net/wlan* /sys/class/net/*; do
 		[ -e "$d" ] || continue
 		n=$(basename "$d")
 		if [ -d "$d/wireless" ] || [ -e "$d/phy80211" ]; then
@@ -254,8 +264,27 @@ detect_iface() {
 	return 1
 }
 
+# The profile can keep the shells without a password on the USB cable. They listen on
+# the cable's address only, but Linux accepts packets for any of its addresses on every
+# interface, so also refuse that address on Wi-Fi.
+guard_shells() {
+	[ -s "$SHELL_ADDR_FILE" ] || return 0
+	addr=$(cat "$SHELL_ADDR_FILE")
+	ip rule show 2>/dev/null | grep -q "iif $1 .*prohibit" && return 0
+	# The rule has to come before the one for local addresses, which is always first.
+	# BusyBox ip needs the word "type", and shows the rule as "... lookup main prohibit".
+	ip rule add pref 10 lookup local 2>/dev/null || true
+	if ip rule add pref 5 iif "$1" to "$addr" type prohibit 2>/dev/null; then
+		ip rule del pref 0 lookup local 2>/dev/null || true
+	fi
+	ip rule show 2>/dev/null | grep -q "iif $1 .*prohibit" && return 0
+	log "could not keep the shells off $1"
+	return 1
+}
+
 iface_up() {
 	iface="$1"
+	guard_shells "$iface" || return 1
 	ensure_iface_mac "$iface"
 	# The interface can appear before the driver has finished downloading
 	# firmware, and IFF_UP bounces until then. Retry briefly instead of giving
@@ -271,7 +300,7 @@ iface_up() {
 
 ensure_wpa() {
 	iface="$1"
-	iface_up "$iface"
+	iface_up "$iface" || return 1
 	if ! wpa_cli -i "$iface" status >/dev/null 2>&1; then
 		mkdir -p "$WPA_CTRL"
 		if [ ! -f "$WPA_CONF" ]; then

@@ -45,6 +45,24 @@ if [[ "$TARGET_ARCH" == "aarch64" ]]; then
   chmod +x "$STAGE_DIR/init"
 fi
 
+if [[ -n "${SMOKE_REBOOT:-}" ]]; then
+  require_cmd zig
+  mkdir -p "$STAGE_DIR/sbin"
+  zig cc -target "$ZIG_TARGET" -static -Os -s \
+    -o "$STAGE_DIR/sbin/prp-reboot" "$PRP_ROOT/initramfs/prp_reboot.c"
+  chmod +x "$STAGE_DIR/sbin/prp-reboot"
+fi
+
+if [[ -n "${WIFI_MTK_MODULE:-}" ]]; then
+  require_cmd zig
+  mkdir -p "$STAGE_DIR/usr/bin"
+  for tool in super wmt; do
+    zig cc -target "$ZIG_TARGET" -static -Os -s \
+      -o "$STAGE_DIR/usr/bin/prp-$tool" "$PRP_ROOT/initramfs/prp_$tool.c"
+    chmod +x "$STAGE_DIR/usr/bin/prp-$tool"
+  done
+fi
+
 # Bake a build tag into /init so on-device logs can confirm the exact image, and
 # substitute the rest of the @PRP_*@ tokens. The token list is single-sourced in
 # common.sh (substitute_prp_init) so the overlay's recovery re-entry copy matches.
@@ -316,6 +334,16 @@ if [[ "${USE_ADB:-0}" == "1" ]]; then
   done
 fi
 
+# The runtime brings the feather busybox, which pick_working_busybox prefers but cannot
+# find inside a package sandbox. A busybox built with zig can have crashing applets (awk
+# and netstat on the Galaxy A15), and without an emulator nothing notices here.
+RUNTIME_BB="$STAGE_DIR/usr/bin/busybox"
+if [[ -f "$RUNTIME_BB" && ! -L "$RUNTIME_BB" ]] &&
+  file "$RUNTIME_BB" | grep "statically linked" | grep -q "$(file -b "$BB_PATH" | cut -d, -f2)"; then
+  echo "initramfs: using the runtime's busybox"
+  BB_PATH="$RUNTIME_BB"
+fi
+
 # Ensure shebang interpreter for /init is executable and not overwritten.
 cp -a "$BB_PATH" "$STAGE_DIR/sbin/busybox"
 chmod +x "$STAGE_DIR/sbin/busybox"
@@ -328,6 +356,19 @@ fi
 # The shared PRP version must exist even on the standalone initramfs path,
 # where no feather-assembled rootfs is folded in.
 write_prp_version "$STAGE_DIR"
+
+stage_early_modules "$STAGE_DIR"
+if [[ -n "${GUI_MODULES:-}" ]]; then
+  mkdir -p "$STAGE_DIR/etc/prp"
+  tr -s ' ' '\n' <<<"$GUI_MODULES" >"$STAGE_DIR/etc/prp/modules.gui"
+fi
+
+if [[ "${SHELLS_USB_ONLY:-0}" == "1" ]]; then
+  mkdir -p "$STAGE_DIR/etc/prp"
+  # The address init gives the USB interface.
+  sed -n 's#^RNDIS_ADDR="\(.*\)/.*"$#\1#p' "$INIT_SCRIPT" >"$STAGE_DIR/etc/prp/shell-addr"
+  [[ -s "$STAGE_DIR/etc/prp/shell-addr" ]] || die "no USB address found in init"
+fi
 
 OUT_RAMDISK="$OUT_DIR/initramfs.cpio.gz"
 OUT_RAMDISK_LZMA="$OUT_DIR/initramfs.cpio.lzma"
